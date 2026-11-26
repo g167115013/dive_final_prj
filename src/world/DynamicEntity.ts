@@ -372,7 +372,8 @@ export class DynamicEntity {
     activeRoomBvh: MeshBVH | null,
     playerRoom: ZoneId,
     playerPos: THREE.Vector3,
-    allowProfOffice: boolean
+    allowProfOffice: boolean,
+    loungeBreakLabel: string | null = null
   ): void {
     if (!this.isPresent) return;
 
@@ -389,6 +390,40 @@ export class DynamicEntity {
       this.pendingRooms = [];
       this.waypointQueue = [];
       this.pickNextActivity(false);
+    }
+
+    // During a student/assistant's lounge lunch/nap window, head straight to their lounge seat!
+    if (loungeBreakLabel && this.schedule.loungeSeatNodeId && !this.pausedForConversation) {
+      const seatId = this.schedule.loungeSeatNodeId;
+      const alreadySeatedInLounge =
+        this.currentRoom === 'grad_lounge' &&
+        this.currentNodeId === seatId &&
+        this.waypointQueue.length === 0;
+
+      if (alreadySeatedInLounge) {
+        this.setStatusText(loungeBreakLabel);
+        this.dwellTimer = Math.max(this.dwellTimer, 2.5);
+      } else if (
+        this.targetActivity?.room !== 'grad_lounge' ||
+        this.targetActivity?.nodeId !== seatId
+      ) {
+        this.targetActivity = {
+          room: 'grad_lounge',
+          nodeId: seatId,
+          activityLabel: loungeBreakLabel,
+          weight: 1,
+          minDwellSec: 8,
+          maxDwellSec: 12,
+        };
+        const route = findRoomRoute(this.currentRoom, 'grad_lounge');
+        this.pendingRooms = route.slice(1);
+        this.setStatusText(
+          this.currentRoom === 'grad_lounge' ? loungeBreakLabel : '前往研究生休息室休息'
+        );
+        this.planNextRoomLeg();
+      } else {
+        this.targetActivity.activityLabel = loungeBreakLabel;
+      }
     }
 
     const safeDt = Math.min(dt, 0.05);
@@ -830,9 +865,16 @@ export class DynamicEntity {
   }
 
   private syncRoomAttire(room: ZoneId): void {
+    // Nobody wears lab coats or gloves while eating, resting, or napping in the Grad Student Lounge!
+    if (room === 'grad_lounge') {
+      this.character.setLabCoat(false);
+      this.character.setGloves(false);
+      return;
+    }
+
     if (this.schedule.strictLabPpe) {
       // Strictly follows biosafety SOP: dons BOTH lab coat & gloves inside lab rooms,
-      // and removes both when stepping into Prof. Jin's office or the outer corridor!
+      // and removes both when stepping into Prof. Jin's office, lounge, or the outer corridor!
       const inLabSpace = room === 'main_lab' || room === 'p2_lab' || room === 'freezer_room';
       this.character.setLabCoat(inLabSpace);
       this.character.setGloves(inLabSpace);
@@ -841,7 +883,7 @@ export class DynamicEntity {
 
     const inP2 = room === 'p2_lab';
     // Strictly follow user's lab coat rule: Prof. Jin, Ying Senior, Kirby Assistant & Player do not auto-wear coats;
-    // all other lab NPCs wear white lab coats everywhere.
+    // all other lab NPCs wear white lab coats in lab rooms.
     this.character.setLabCoat(this.schedule.wearLabCoat);
     this.character.setGloves(inP2 && this.schedule.wearGlovesInP2);
   }
@@ -987,7 +1029,17 @@ export class NpcDirector {
         }
       }
 
-      e.update(dt, inActive, blockers, activeRoomBvh, this.activeRoom, playerPos, officeOpen);
+      const loungeBreakLabel = labClock.getNpcLoungeBreakLabel(e.schedule.presetId);
+      e.update(
+        dt,
+        inActive,
+        blockers,
+        activeRoomBvh,
+        this.activeRoom,
+        playerPos,
+        officeOpen,
+        loungeBreakLabel
+      );
 
       const nowInActive = e.isPresent && e.currentRoom === this.activeRoom;
       if (nowInActive && !wasVisible) {

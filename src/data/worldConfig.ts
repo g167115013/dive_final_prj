@@ -5,7 +5,13 @@
  * so the camera is NEVER blocked by walls.
  */
 
-export type ZoneId = 'corridor' | 'main_lab' | 'prof_office' | 'p2_lab' | 'freezer_room';
+export type ZoneId =
+  | 'corridor'
+  | 'main_lab'
+  | 'prof_office'
+  | 'p2_lab'
+  | 'freezer_room'
+  | 'grad_lounge';
 
 export interface DoorPortalConfig {
   id: string;
@@ -169,8 +175,10 @@ export interface AutonomousNpcSchedule {
   /** Whether this NPC wears a white lab coat (false for Prof. Jin, Ying Senior & Kirby Assistant; true for other NPCs) */
   wearLabCoat: boolean;
   wearGlovesInP2: boolean;
-  /** If true, strictly dons BOTH lab coat & gloves in lab rooms and removes BOTH in office/corridor */
+  /** If true, strictly dons BOTH lab coat & gloves in lab rooms and removes BOTH in office/corridor/lounge */
   strictLabPpe?: boolean;
+  /** Fixed or preferred seat node inside grad_lounge for lunch/nap breaks & studying */
+  loungeSeatNodeId?: string;
   activities: NpcActivitySpot[];
 }
 
@@ -198,6 +206,7 @@ export const ROOM_NAV_GRAPHS: Record<ZoneId, RoomNavGraph> = {
       { id: 'lab_door_north', x: 0.0, z: -4.75, lookYaw: Math.PI, doorId: 'door_lab_to_office' },
       { id: 'lab_door_west', x: -7.1, z: -0.25, lookYaw: -Math.PI / 2, doorId: 'door_lab_to_p2' },
       { id: 'lab_door_east', x: 7.1, z: -0.25, lookYaw: Math.PI / 2, doorId: 'door_lab_to_freezer' },
+      { id: 'lab_door_east_lounge', x: 7.1, z: -3.25, lookYaw: Math.PI / 2, doorId: 'door_lab_to_lounge' },
       { id: 'lab_center_s', x: 0.0, z: 3.75, lookYaw: Math.PI },
       { id: 'lab_center_mid', x: 0.0, z: -0.25, lookYaw: -Math.PI / 2 },
       { id: 'lab_center_n', x: 0.0, z: -3.85, lookYaw: 0 },
@@ -219,6 +228,8 @@ export const ROOM_NAV_GRAPHS: Record<ZoneId, RoomNavGraph> = {
       ['lab_door_north', 'lab_center_n'],
       ['lab_door_west', 'lab_w_outer_mid'],
       ['lab_door_east', 'lab_e_outer_mid'],
+      ['lab_door_east_lounge', 'lab_e_outer_n'],
+      ['lab_door_east_lounge', 'lab_e_outer_mid'],
       // Central spine
       ['lab_center_s', 'lab_center_mid'],
       ['lab_center_mid', 'lab_center_n'],
@@ -305,6 +316,37 @@ export const ROOM_NAV_GRAPHS: Record<ZoneId, RoomNavGraph> = {
       ['frz_ult2', 'frz_m20'],
     ],
   },
+  grad_lounge: {
+    nodes: [
+      { id: 'lounge_door_lab', x: -3.45, z: 2.75, lookYaw: -Math.PI / 2, doorId: 'door_lounge_to_lab' },
+      { id: 'lounge_aisle_s', x: 0.0, z: 2.55, lookYaw: Math.PI },
+      { id: 'lounge_aisle_3', x: 0.0, z: 0.75, lookYaw: Math.PI },
+      { id: 'lounge_aisle_2', x: 0.0, z: -0.85, lookYaw: Math.PI },
+      { id: 'lounge_aisle_1', x: 0.0, z: -2.45, lookYaw: Math.PI },
+      { id: 'lounge_pantry', x: 0.0, z: -2.95, lookYaw: Math.PI },
+      // West wall row (3 back-to-back wall-facing desks -> seated facing West wall)
+      { id: 'lounge_seat_ying', x: -2.65, z: -2.45, lookYaw: -Math.PI / 2, seated: true },
+      { id: 'lounge_seat_kirby', x: -2.65, z: -0.85, lookYaw: -Math.PI / 2, seated: true },
+      { id: 'lounge_seat_open1', x: -2.65, z: 0.75, lookYaw: -Math.PI / 2, seated: true },
+      // East wall row (3 back-to-back wall-facing desks -> seated facing East wall)
+      { id: 'lounge_seat_jialing', x: 2.65, z: -2.45, lookYaw: Math.PI / 2, seated: true },
+      { id: 'lounge_seat_qijun', x: 2.65, z: -0.85, lookYaw: Math.PI / 2, seated: true },
+      { id: 'lounge_seat_open2', x: 2.65, z: 0.75, lookYaw: Math.PI / 2, seated: true },
+    ],
+    edges: [
+      ['lounge_door_lab', 'lounge_aisle_s'],
+      ['lounge_aisle_s', 'lounge_aisle_3'],
+      ['lounge_aisle_3', 'lounge_aisle_2'],
+      ['lounge_aisle_2', 'lounge_aisle_1'],
+      ['lounge_aisle_1', 'lounge_pantry'],
+      ['lounge_aisle_1', 'lounge_seat_ying'],
+      ['lounge_aisle_1', 'lounge_seat_jialing'],
+      ['lounge_aisle_2', 'lounge_seat_kirby'],
+      ['lounge_aisle_2', 'lounge_seat_qijun'],
+      ['lounge_aisle_3', 'lounge_seat_open1'],
+      ['lounge_aisle_3', 'lounge_seat_open2'],
+    ],
+  },
 };
 
 /**
@@ -339,6 +381,7 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
     initialNodeId: 'p2_bsc1',
     wearLabCoat: false,
     wearGlovesInP2: true,
+    loungeSeatNodeId: 'lounge_seat_ying',
     activities: [
       { room: 'p2_lab', nodeId: 'p2_bsc1', activityLabel: '無菌操作台接種', weight: 3.6, minDwellSec: 7, maxDwellSec: 12 },
       { room: 'p2_lab', nodeId: 'p2_incub', activityLabel: '檢查 CO₂ 培養箱', weight: 2.4, minDwellSec: 5, maxDwellSec: 9 },
@@ -346,6 +389,9 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
       { room: 'main_lab', nodeId: 'lab_w_outer_n', activityLabel: '藥品櫃拿取試劑', weight: 1.8, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'main_lab', nodeId: 'lab_w_inner_s', activityLabel: '實驗桌洗手清潔', weight: 1.4, minDwellSec: 3, maxDwellSec: 6 },
       { room: 'freezer_room', nodeId: 'frz_ult1', activityLabel: '取 -80°C 菌種管', weight: 1.8, minDwellSec: 4, maxDwellSec: 8 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_ying', activityLabel: '固定座位寫博班報告', weight: 2.8, minDwellSec: 7, maxDwellSec: 13 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_ying', activityLabel: '等培養結果休息小睡 💤', weight: 1.8, minDwellSec: 6, maxDwellSec: 11 },
+      { room: 'grad_lounge', nodeId: 'lounge_pantry', activityLabel: '茶水區微波便當吃飯', weight: 1.2, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'prof_office', nodeId: 'off_front', activityLabel: '向金教授回報進度', weight: 1.1, minDwellSec: 4, maxDwellSec: 7 },
     ],
   },
@@ -357,12 +403,16 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
     initialNodeId: 'lab_e_outer_s',
     wearLabCoat: true,
     wearGlovesInP2: true,
+    loungeSeatNodeId: 'lounge_seat_qijun',
     activities: [
       { room: 'main_lab', nodeId: 'lab_e_outer_s', activityLabel: '盯著高速離心機配平', weight: 3.6, minDwellSec: 7, maxDwellSec: 12 },
       { room: 'main_lab', nodeId: 'lab_e_outer_mid', activityLabel: '檢查高壓滅菌鍋壓力', weight: 2.8, minDwellSec: 6, maxDwellSec: 10 },
       { room: 'main_lab', nodeId: 'lab_e_inner_n', activityLabel: '焦慮核對實驗紀錄', weight: 2.0, minDwellSec: 4, maxDwellSec: 8 },
       { room: 'freezer_room', nodeId: 'frz_ult2', activityLabel: '確認菌種有沒有死掉', weight: 1.6, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'p2_lab', nodeId: 'p2_bsc2', activityLabel: '趕做 P2 補測樣本', weight: 1.5, minDwellSec: 5, maxDwellSec: 8 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_qijun', activityLabel: '固定座位趕報 Paper 報告', weight: 2.8, minDwellSec: 7, maxDwellSec: 12 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_qijun', activityLabel: '等滅菌鍋結果趴桌午睡 💤', weight: 2.0, minDwellSec: 6, maxDwellSec: 11 },
+      { room: 'grad_lounge', nodeId: 'lounge_pantry', activityLabel: '茶水區吃飯補充能量', weight: 1.3, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'prof_office', nodeId: 'off_front', activityLabel: '忐忑向金教授報進度', weight: 1.3, minDwellSec: 4, maxDwellSec: 7 },
     ],
   },
@@ -389,6 +439,7 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
     initialNodeId: 'lab_w_outer_s',
     wearLabCoat: false,
     wearGlovesInP2: true,
+    loungeSeatNodeId: 'lounge_seat_kirby',
     activities: [
       { room: 'main_lab', nodeId: 'lab_w_outer_s', activityLabel: '整理洗滌與廢棄物區', weight: 3.4, minDwellSec: 7, maxDwellSec: 11 },
       { room: 'main_lab', nodeId: 'lab_e_outer_n', activityLabel: '盤點靠牆藥品櫃', weight: 2.4, minDwellSec: 5, maxDwellSec: 9 },
@@ -396,6 +447,8 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
       { room: 'freezer_room', nodeId: 'frz_ult1', activityLabel: '檢查 -80°C 溫度', weight: 2.2, minDwellSec: 5, maxDwellSec: 8 },
       { room: 'freezer_room', nodeId: 'frz_4c', activityLabel: '補貨 4°C 培養基', weight: 1.8, minDwellSec: 5, maxDwellSec: 8 },
       { room: 'p2_lab', nodeId: 'p2_bsc2', activityLabel: '維護 P2 儀器設備', weight: 1.4, minDwellSec: 5, maxDwellSec: 8 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_kirby', activityLabel: '固定座位核對耗材清單', weight: 2.6, minDwellSec: 6, maxDwellSec: 12 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_kirby', activityLabel: '在座位吃便當午休補眠 💤', weight: 2.0, minDwellSec: 6, maxDwellSec: 11 },
       { room: 'corridor', nodeId: 'cor_east', activityLabel: '張貼實驗室公告', weight: 1.0, minDwellSec: 4, maxDwellSec: 7 },
     ],
   },
@@ -415,6 +468,7 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
       { room: 'main_lab', nodeId: 'lab_e_inner_s', activityLabel: '實驗桌洗手準備下一輪', weight: 1.6, minDwellSec: 3, maxDwellSec: 6 },
       { room: 'freezer_room', nodeId: 'frz_4c', activityLabel: '準備下週實驗培養基', weight: 1.8, minDwellSec: 4, maxDwellSec: 8 },
       { room: 'p2_lab', nodeId: 'p2_center', activityLabel: '觀摩 P2 實驗步驟', weight: 1.4, minDwellSec: 4, maxDwellSec: 7 },
+      { room: 'grad_lounge', nodeId: 'lounge_pantry', activityLabel: '來茶水區泡咖啡找大家聊天', weight: 1.0, minDwellSec: 4, maxDwellSec: 7 },
     ],
   },
   {
@@ -425,6 +479,7 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
     initialNodeId: 'lab_e_inner_mid',
     wearLabCoat: true,
     wearGlovesInP2: true,
+    loungeSeatNodeId: 'lounge_seat_jialing',
     activities: [
       { room: 'main_lab', nodeId: 'lab_e_inner_mid', activityLabel: '精準微量分注（零失誤）', weight: 3.2, minDwellSec: 6, maxDwellSec: 10 },
       { room: 'p2_lab', nodeId: 'p2_bsc2', activityLabel: 'BSC 完美劃線分離', weight: 2.8, minDwellSec: 6, maxDwellSec: 10 },
@@ -432,6 +487,8 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
       { room: 'main_lab', nodeId: 'lab_e_outer_n', activityLabel: '依序核對試劑效期', weight: 2.0, minDwellSec: 4, maxDwellSec: 8 },
       { room: 'main_lab', nodeId: 'lab_e_inner_s', activityLabel: '照 SOP 精確洗手 20 秒', weight: 1.8, minDwellSec: 4, maxDwellSec: 6 },
       { room: 'freezer_room', nodeId: 'frz_ult1', activityLabel: '依編號整理 -80°C 菌種盒', weight: 1.8, minDwellSec: 4, maxDwellSec: 8 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_jialing', activityLabel: '固定座位整理實驗報告', weight: 2.8, minDwellSec: 7, maxDwellSec: 12 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_jialing', activityLabel: '靜靜吃飯並準時小休 15 分鐘', weight: 1.6, minDwellSec: 6, maxDwellSec: 10 },
       { room: 'prof_office', nodeId: 'off_front', activityLabel: '簡短呈交完美數據', weight: 1.2, minDwellSec: 3, maxDwellSec: 6 },
     ],
   },
@@ -443,12 +500,15 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
     initialNodeId: 'lab_w_inner_mid',
     wearLabCoat: true,
     wearGlovesInP2: true,
+    loungeSeatNodeId: 'lounge_seat_open1',
     activities: [
       { room: 'main_lab', nodeId: 'lab_w_inner_mid', activityLabel: '認真核對 SOP（好像拿反了）', weight: 3.0, minDwellSec: 5, maxDwellSec: 9 },
       { room: 'main_lab', nodeId: 'lab_w_inner_s', activityLabel: '乖乖到洗手台洗手', weight: 2.2, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'main_lab', nodeId: 'lab_w_outer_n', activityLabel: '找試劑瓶（忘記放哪格）', weight: 2.2, minDwellSec: 4, maxDwellSec: 8 },
       { room: 'main_lab', nodeId: 'lab_e_inner_s', activityLabel: '想起來剛忘記寫標籤日期', weight: 1.8, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'freezer_room', nodeId: 'frz_4c', activityLabel: '找 4°C 培養基（開錯層）', weight: 1.8, minDwellSec: 4, maxDwellSec: 8 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_open1', activityLabel: '公用座位寫專題實驗預報', weight: 2.6, minDwellSec: 6, maxDwellSec: 11 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_open1', activityLabel: '在休息室吃點心趴桌小睡 💤', weight: 1.8, minDwellSec: 5, maxDwellSec: 10 },
       { room: 'corridor', nodeId: 'cor_east', activityLabel: '在走廊禮貌問好', weight: 1.4, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'prof_office', nodeId: 'off_front', activityLabel: '有禮貌向金教授請教', weight: 1.2, minDwellSec: 4, maxDwellSec: 7 },
     ],
@@ -461,12 +521,15 @@ export const AUTONOMOUS_NPC_SCHEDULES: AutonomousNpcSchedule[] = [
     initialNodeId: 'lab_e_inner_n',
     wearLabCoat: true,
     wearGlovesInP2: true,
+    loungeSeatNodeId: 'lounge_seat_open2',
     activities: [
       { room: 'main_lab', nodeId: 'lab_e_inner_n', activityLabel: '實驗桌整理試管架', weight: 3.0, minDwellSec: 5, maxDwellSec: 9 },
       { room: 'main_lab', nodeId: 'lab_center_mid', activityLabel: '調整棒球帽看實驗紀錄', weight: 2.2, minDwellSec: 4, maxDwellSec: 8 },
       { room: 'main_lab', nodeId: 'lab_e_inner_s', activityLabel: '實驗桌末端洗手', weight: 2.0, minDwellSec: 3, maxDwellSec: 6 },
       { room: 'main_lab', nodeId: 'lab_e_outer_n', activityLabel: '器材櫃拿取離心管', weight: 1.9, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'freezer_room', nodeId: 'frz_m20', activityLabel: '取 -20°C 樣本試管', weight: 1.8, minDwellSec: 4, maxDwellSec: 8 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_open2', activityLabel: '公用座位寫作業與報告', weight: 2.6, minDwellSec: 6, maxDwellSec: 11 },
+      { room: 'grad_lounge', nodeId: 'lounge_seat_open2', activityLabel: '等實驗結果吃飯午休 💤', weight: 1.8, minDwellSec: 5, maxDwellSec: 10 },
       { room: 'corridor', nodeId: 'cor_west', activityLabel: '走廊置物櫃放背包', weight: 1.5, minDwellSec: 4, maxDwellSec: 7 },
       { room: 'prof_office', nodeId: 'off_front', activityLabel: '向金教授討論專題', weight: 1.2, minDwellSec: 4, maxDwellSec: 7 },
     ],
@@ -510,7 +573,7 @@ export const ROOM_SCENES: Record<ZoneId, RoomSceneConfig> = {
   main_lab: {
     id: 'main_lab',
     name: '主實驗室 Main Lab',
-    subtitle: '北：金教授辦公室 ｜ 西：洗滌廢棄物區＆P2 ｜ 東：儀器區＆冰箱室',
+    subtitle: '北：金教授辦公室 ｜ 西：洗滌廢棄物區＆P2 ｜ 東：儀器區＆冰箱室＆研究生休息室',
     accentColor: '#34d399',
     floorColor: '#eef4f8',
     floorLineColor: '#d3dee8',
@@ -584,6 +647,22 @@ export const ROOM_SCENES: Record<ZoneId, RoomSceneConfig> = {
         triggerRadius: 0.82,
         targetRoom: 'freezer_room',
         targetSpawn: { x: -1.95, z: 0.0, yaw: Math.PI / 2 },
+      },
+      {
+        id: 'door_lab_to_lounge',
+        label: '研究生休息室',
+        sublabel: 'GRAD LOUNGE',
+        side: 'east',
+        x: 7.8,
+        z: -3.25,
+        width: 1.85,
+        height: 2.35,
+        accentColor: '#0d9488',
+        triggerX: 7.25,
+        triggerZ: -3.25,
+        triggerRadius: 0.82,
+        targetRoom: 'grad_lounge',
+        targetSpawn: { x: -2.25, z: 2.75, yaw: Math.PI / 2 },
       },
     ],
     npcs: [
@@ -725,5 +804,38 @@ export const ROOM_SCENES: Record<ZoneId, RoomSceneConfig> = {
         wearGloves: false,
       },
     ],
+  },
+
+  grad_lounge: {
+    id: 'grad_lounge',
+    name: '研究生休息室',
+    subtitle: '兩排六張面牆背靠背書桌＆茶水休息區 ｜ 西門返回主實驗室',
+    accentColor: '#14b8a6',
+    floorColor: '#e8dccb',
+    floorLineColor: '#d4c3aa',
+    floorPattern: 'wood',
+    backdropColor: '#e0d6c6',
+    width: 8.4,
+    depth: 8.2,
+    wallHeight: 3.2,
+    doors: [
+      {
+        id: 'door_lounge_to_lab',
+        label: '主實驗室',
+        sublabel: 'MAIN LAB',
+        side: 'west',
+        x: -4.2,
+        z: 2.75,
+        width: 1.85,
+        height: 2.35,
+        accentColor: '#34d399',
+        triggerX: -3.66,
+        triggerZ: 2.75,
+        triggerRadius: 0.82,
+        targetRoom: 'main_lab',
+        targetSpawn: { x: 6.1, z: -3.25, yaw: -Math.PI / 2 },
+      },
+    ],
+    npcs: [],
   },
 };

@@ -16,6 +16,8 @@ interface DailyRandomSchedule {
   gradClassSlots: Record<string, TimeRange | null>;
   /** Individual random lunch slots (12:00-14:00) for lab members */
   memberLunchSlots: Record<string, TimeRange | null>;
+  /** Whether a lab member eats & naps in grad_lounge during lunch instead of going out */
+  memberLunchInLounge: Record<string, boolean>;
 }
 
 const WEEKDAY_LABELS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
@@ -221,10 +223,13 @@ export class LabClock {
     const min = this.minuteOfDay;
     const daily = this.getOrCreateDailySchedule(this.dayCounter);
 
-    // Everyone (except Teacher Wang & weekend brief visits) randomly takes lunch during 12:00–14:00
+    // Everyone (except Teacher Wang & weekend brief visits) randomly takes lunch during 12:00–14:00:
+    // ~50% of students/Kirby eat bento & nap inside grad_lounge instead of leaving the building!
     const lunchSlot = daily.memberLunchSlots[presetId];
     if (isWeekday && lunchSlot && this.inRange(min, lunchSlot)) {
-      return false;
+      if (!daily.memberLunchInLounge[presetId]) {
+        return false;
+      }
     }
 
     switch (presetId) {
@@ -279,6 +284,24 @@ export class LabClock {
       default:
         return isWeekday && min >= 9 * 60 && min < 17 * 60;
     }
+  }
+
+  /**
+   * Returns a lounge lunch/nap status label when a student or Kirby is spending their
+   * 12:00–14:00 lunch break inside the Graduate Student Lounge eating or taking a nap.
+   */
+  public getNpcLoungeBreakLabel(presetId: string): string | null {
+    const dow = this.getDayOfWeek();
+    const isWeekday = dow >= 1 && dow <= 5;
+    if (!isWeekday) return null;
+
+    const daily = this.getOrCreateDailySchedule(this.dayCounter);
+    const lunchSlot = daily.memberLunchSlots[presetId];
+    if (!lunchSlot || !daily.memberLunchInLounge[presetId]) return null;
+    if (!this.inRange(this.minuteOfDay, lunchSlot)) return null;
+
+    const midpoint = (lunchSlot.startMin + lunchSlot.endMin) * 0.5;
+    return this.minuteOfDay < midpoint ? '在休息室吃午飯 🍱' : '午休趴桌小睡中 💤';
   }
 
   // ---------------------------------------------------------------------------
@@ -342,7 +365,7 @@ export class LabClock {
       };
     }
 
-    // 3b. Xiaoping Senior (Husband of PI): comes 1 hour every Saturday & Sunday (09:00–16:00)
+    // 3b. Xiaoping Senior (exec-master): comes 1 hour every Saturday & Sunday (09:00–16:00)
     const xpStartHour = 9 + Math.floor(Math.random() * 7); // 9..15
     const xiaopingWeekendSlot: TimeRange = {
       startMin: xpStartHour * 60,
@@ -368,7 +391,9 @@ export class LabClock {
     }
 
     // 6. Random lunch break (12:00–14:00, 40–60 mins) for every lab member on weekdays
+    // Students & Kirby (~55%) often eat bento & nap right inside grad_lounge!
     const memberLunchSlots: Record<string, TimeRange | null> = {};
+    const memberLunchInLounge: Record<string, boolean> = {};
     for (const memberId of LUNCH_MEMBERS) {
       if (isWeekday) {
         const dur = 40 + Math.floor(Math.random() * 21); // 40..60 mins
@@ -377,8 +402,11 @@ export class LabClock {
           startMin: start,
           endMin: start + dur,
         };
+        memberLunchInLounge[memberId] =
+          memberId !== 'preset_senior_xiaoping' && Math.random() < 0.55;
       } else {
         memberLunchSlots[memberId] = null;
+        memberLunchInLounge[memberId] = false;
       }
     }
 
@@ -392,6 +420,7 @@ export class LabClock {
       kirbyEndMin,
       gradClassSlots,
       memberLunchSlots,
+      memberLunchInLounge,
     };
     this.dailyCache.set(dayIndex, schedule);
     return schedule;

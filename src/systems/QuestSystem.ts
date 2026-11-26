@@ -177,13 +177,18 @@ export class QuestSystem {
       };
     }
 
-    // Prospect phase (before Prof. Jin accepts player): inside Main Lab, player can ONLY enter Prof. Jin's Office or step back out to Corridor!
+    // Graduate Student Lounge is always freely accessible to the player (no strict gate!)
+    if (door.targetRoom === 'grad_lounge' || door.id === 'door_lounge_to_lab') {
+      return { allowed: true };
+    }
+
+    // Prospect phase (before Prof. Jin accepts player): inside Main Lab, player can enter Prof. Jin's Office, Grad Lounge, or step back out to Corridor!
     if (this.state.enrollmentPhase === 'prospect') {
       if (door.id === 'door_lab_to_p2' || door.id === 'door_lab_to_freezer') {
         return {
           allowed: false,
           reason: 'enrollment_restricted',
-          message: '🔒 你尚未獲得金教授收留成為實驗室成員，目前只能前往【金教授辦公室】面談或退回【室外走廊】！',
+          message: '🔒 你尚未獲得金教授收留成為實驗室成員，目前只能前往【金教授辦公室】、【研究生休息室】或退回【室外走廊】！',
         };
       }
       return { allowed: true };
@@ -555,6 +560,36 @@ export class QuestSystem {
       sanity,
       isBadEnding,
     };
+  }
+
+  /**
+   * Gentle, zero-penalty reminder when seniors or Kirby spot the player inside
+   * the clean Graduate Student Lounge still wearing a lab coat or gloves.
+   */
+  public getLoungePpeReminder(npcPresetId: string): string | null {
+    if (!this.state.hasLabCoat && !this.state.hasGloves) return null;
+
+    const wearing =
+      this.state.hasLabCoat && this.state.hasGloves
+        ? '穿著實驗衣又戴著手套'
+        : this.state.hasLabCoat
+          ? '穿著實驗衣'
+          : '戴著手套';
+
+    switch (npcPresetId) {
+      case 'preset_senior':
+        return `💬 小英學姊提醒：「欸，休息室這邊會吃飯跟午睡喔，你還${wearing}，下次進來記得先在實驗室脫掉啦～（不扣點）」`;
+      case 'preset_assistant':
+        return `💬 卡比提醒：「嘿同學！進休息室記得把實驗衣跟手套留在外面喔，你現在還${wearing}，小心把菌配便當吃下去啦～（不扣點）」`;
+      case 'preset_senior_jialing':
+        return `💬 佳玲學姊淡淡提醒：「……這裡是清潔休息區。你還${wearing}，下次進來前先脫掉。（不扣點）」`;
+      case 'preset_senior_qijun':
+        return `💬 騎雞學長小聲提醒：「那個……你還${wearing}進來，休息室會吃東西，記得下次先去實驗室門口脫一下喔……（不扣點）」`;
+      case 'preset_senior_xiaoping':
+        return `💬 小瓶學長笑著提醒：「哈哈，進休息室放鬆就別${wearing}啦，等等回實驗室記得脫掉比較衛生喔！（不扣點）」`;
+      default:
+        return null;
+    }
   }
 
   public canNpcScold(npcPresetId: string): boolean {

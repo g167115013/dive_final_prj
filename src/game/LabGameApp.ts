@@ -172,6 +172,8 @@ export class LabGameApp {
   private wangInterrogateCooldown = 3.0;
   private wangWasClose = false;
   private readonly npcScoldTracker = new Map<string, { inRange: boolean; cooldown: number }>();
+  private readonly loungeRemindedNpcs = new Set<string>();
+  private loungeRemindCooldown = 0;
   private transitionTimerId: number | null = null;
   private toastTimerId: number | null = null;
 
@@ -339,6 +341,7 @@ export class LabGameApp {
         this.checkDoorPortals();
         this.checkNearbyInteractables();
         this.checkNpcPpeScolding(dt);
+        this.checkLoungePpeReminder(dt);
         this.checkTeacherWangCorridorPatrol(dt);
         if (input.interactPressed) {
           this.triggerCurrentInteraction();
@@ -428,13 +431,30 @@ export class LabGameApp {
       }
 
       if (this.portalCooldown <= 0 && dist <= door.triggerRadius) {
+        // Require intentional entry (actually moving AND facing toward the door) so standing still
+        // after spawning or brushing past a doorway NEVER causes a ping-pong bounce!
+        const yaw = this.playerController.getFacingYaw();
+        const facingDot =
+          door.side === 'north'
+            ? -Math.cos(yaw)
+            : door.side === 'south'
+              ? Math.cos(yaw)
+              : door.side === 'east'
+                ? Math.sin(yaw)
+                : -Math.sin(yaw);
+        const isMovingIntoDoor =
+          this.playerController.getHorizontalSpeed() > 0.15 && facingDot >= 0.42;
+        if (!isMovingIntoDoor) {
+          continue;
+        }
+
         if (access.allowed) {
           // For Main Lab -> Corridor exit: require player to be squarely at the South doorway
           // AND facing outward (+Z, cos(yaw) >= 0.72) so walking past the exit NEVER misfires!
           if (door.id === 'door_lab_to_corridor') {
             const atDoorwayThreshold =
               Math.abs(pos.x - door.x) <= 0.72 && pos.z >= door.z - 0.56;
-            const facingOutwardSouth = Math.cos(this.playerController.getFacingYaw()) >= 0.72;
+            const facingOutwardSouth = Math.cos(yaw) >= 0.72;
             if (!atDoorwayThreshold || !facingOutwardSouth) {
               continue;
             }
@@ -610,6 +630,8 @@ export class LabGameApp {
       this.emitActiveRoomHeader();
       this.portalCooldown = 0.75;
       this.npcScoldTracker.clear();
+      this.loungeRemindedNpcs.clear();
+      this.loungeRemindCooldown = 0.8;
       this.wangWasClose = false;
       this.wangInterrogateCooldown = 2.0;
 
@@ -832,6 +854,39 @@ export class LabGameApp {
           this.triggerBadEndingFlow('實驗室防護違規（未穿實驗衣／戴手套）');
           return;
         }
+      }
+    }
+  }
+
+  /**
+   * Inside Graduate Student Lounge, seniors & Kirby gently remind the player (NO penalty!)
+   * if they walk in still wearing a lab coat or gloves.
+   */
+  private checkLoungePpeReminder(dt: number): void {
+    if (this.loungeRemindCooldown > 0) {
+      this.loungeRemindCooldown = Math.max(0, this.loungeRemindCooldown - dt);
+    }
+
+    if (this.currentRoom.config.id !== 'grad_lounge' || this.loungeRemindCooldown > 0) {
+      return;
+    }
+
+    const playerPos = this.playerController.position;
+    const visibleNpcs = this.npcDirector.getVisibleNpcs();
+
+    for (const npc of visibleNpcs) {
+      const id = npc.schedule.presetId;
+      if (this.loungeRemindedNpcs.has(id)) continue;
+
+      const dist = Math.hypot(npc.position.x - playerPos.x, npc.position.z - playerPos.z);
+      if (dist <= 4.6) {
+        const reminder = this.questSystem.getLoungePpeReminder(id);
+        if (!reminder) continue;
+
+        this.loungeRemindedNpcs.add(id);
+        this.loungeRemindCooldown = 4.2;
+        this.emitToast(reminder, 'info');
+        return;
       }
     }
   }

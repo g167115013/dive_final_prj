@@ -574,6 +574,8 @@ export class WorldLoader {
       this.buildP2LabFurniture(solidColGroup, decoGroup);
     } else if (roomId === 'freezer_room') {
       this.buildFreezerRoomFurniture(solidColGroup, decoGroup);
+    } else if (roomId === 'grad_lounge') {
+      this.buildGradLoungeFurniture(solidColGroup, decoGroup);
     }
 
     // -------------------------------------------------------------------------
@@ -900,7 +902,6 @@ export class WorldLoader {
       { id: 'Cab_NE1', x: 3.55, z: -5.0, rotY: 0, variant: 'reagents' },
       { id: 'Cab_NE2', x: 5.75, z: -5.0, rotY: 0, variant: 'glassware' },
       { id: 'Cab_WN', x: -7.38, z: -3.45, rotY: Math.PI / 2, variant: 'reagents' },
-      { id: 'Cab_EN', x: 7.38, z: -3.45, rotY: -Math.PI / 2, variant: 'glassware' },
     ];
     for (const cab of cabinetSpecs) {
       this.buildWallStorageCabinet(cab.id, cab.x, cab.z, cab.rotY, cab.variant, colGroup, decoGroup);
@@ -1811,5 +1812,334 @@ export class WorldLoader {
     }
 
     decoGroup.add(frontGroup);
+  }
+
+  /**
+   * Graduate Student Lounge (研究生休息室):
+   * - 2 back-to-back rows of 3 study desks + overhead upper cabinets + swivel chairs (6 total),
+   *   3 facing the West wall & 3 facing the East wall with a wide cozy center aisle.
+   * - Fixed seats labeled for 小英學姊, 卡比, 佳玲學姊, 騎雞學長 + 2 shared seats for undergrads.
+   * - North wall tea/microwave/water-dispenser pantry counter for lunch, snacks, and afternoon naps.
+   */
+  private static buildGradLoungeFurniture(colGroup: THREE.Group, decoGroup: THREE.Group): void {
+    const deskWoodMat = new THREE.MeshStandardMaterial({ color: '#cfa678', roughness: 0.65 });
+    const cabinetBodyMat = new THREE.MeshStandardMaterial({ color: '#f3efe6', roughness: 0.55 });
+    const cabinetDoorMat = new THREE.MeshStandardMaterial({ color: '#e5dfd2', roughness: 0.5 });
+    const darkTrimMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.45 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.55 });
+    const chairBaseMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45 });
+    const screenMat = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
+    const bookColors = ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
+
+    // Cozy warm runner rug down the central aisle
+    const rug = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.15, 5.4),
+      new THREE.MeshStandardMaterial({ color: '#c8b8a2', roughness: 0.92 })
+    );
+    rug.rotation.x = -Math.PI / 2;
+    rug.position.set(0, 0.006, -0.55);
+    rug.receiveShadow = true;
+    decoGroup.add(rug);
+
+    interface LoungeDeskSpec {
+      id: string;
+      ownerLabel: string;
+      subLabel: string;
+      accent: string;
+      side: -1 | 1; // -1 = West wall (facing West), +1 = East wall (facing East)
+      z: number;
+      hasLaptop: boolean;
+      hasBento: boolean;
+      hasPillow: boolean;
+    }
+
+    const deskSpecs: LoungeDeskSpec[] = [
+      // West wall row (facing West wall; seated backs face East toward aisle)
+      {
+        id: 'W1_Ying',
+        ownerLabel: '小英學姊',
+        subLabel: '博班固定席',
+        accent: '#ec4899',
+        side: -1,
+        z: -2.45,
+        hasLaptop: true,
+        hasBento: false,
+        hasPillow: true,
+      },
+      {
+        id: 'W2_Kirby',
+        ownerLabel: '卡比',
+        subLabel: '助理固定席',
+        accent: '#f59e0b',
+        side: -1,
+        z: -0.85,
+        hasLaptop: true,
+        hasBento: true,
+        hasPillow: true,
+      },
+      {
+        id: 'W3_Open1',
+        ownerLabel: '公用座位 #1',
+        subLabel: '讀書・午休',
+        accent: '#0ea5e9',
+        side: -1,
+        z: 0.75,
+        hasLaptop: false,
+        hasBento: true,
+        hasPillow: true,
+      },
+      // East wall row (facing East wall; seated backs face West toward aisle -> back-to-back!)
+      {
+        id: 'E1_Jialing',
+        ownerLabel: '佳玲學姊',
+        subLabel: '碩班固定席',
+        accent: '#475569',
+        side: 1,
+        z: -2.45,
+        hasLaptop: true,
+        hasBento: false,
+        hasPillow: false,
+      },
+      {
+        id: 'E2_Qijun',
+        ownerLabel: '騎雞學長',
+        subLabel: '碩班固定席',
+        accent: '#16a34a',
+        side: 1,
+        z: -0.85,
+        hasLaptop: true,
+        hasBento: true,
+        hasPillow: true,
+      },
+      {
+        id: 'E3_Open2',
+        ownerLabel: '公用座位 #2',
+        subLabel: '作業・休息',
+        accent: '#8b5cf6',
+        side: 1,
+        z: 0.75,
+        hasLaptop: true,
+        hasBento: false,
+        hasPillow: true,
+      },
+    ];
+
+    for (let idx = 0; idx < deskSpecs.length; idx++) {
+      const spec = deskSpecs[idx];
+      const deskX = spec.side * 3.62;
+      const hutchX = spec.side * 3.84;
+      const inwardDir = -spec.side; // Points toward center aisle
+
+      // 1. Solid Study Desk (flush against West or East wall)
+      const deskTop = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.06, 1.44), deskWoodMat);
+      deskTop.name = `COL_LoungeDeskTop_${spec.id}`;
+      deskTop.position.set(deskX, 0.74, spec.z);
+      deskTop.castShadow = true;
+      deskTop.receiveShadow = true;
+      colGroup.add(deskTop);
+
+      // Under-desk side leg + drawer pedestal
+      const drawerPed = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.71, 0.42), cabinetBodyMat);
+      drawerPed.name = `COL_LoungeDeskDrawer_${spec.id}`;
+      drawerPed.position.set(deskX, 0.355, spec.z + spec.side * 0.48);
+      drawerPed.castShadow = true;
+      colGroup.add(drawerPed);
+
+      const farLeg = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.71, 0.06), darkTrimMat);
+      farLeg.name = `COL_LoungeDeskLeg_${spec.id}`;
+      farLeg.position.set(deskX, 0.355, spec.z - spec.side * 0.66);
+      colGroup.add(farLeg);
+
+      // 2. Overhead Desk Hutch Cabinet mounted ON TOP of the desk ("桌子上放有櫃子")
+      const hutchSideA = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.12, 0.05), cabinetBodyMat);
+      hutchSideA.name = `COL_LoungeHutchSideA_${spec.id}`;
+      hutchSideA.position.set(hutchX, 1.33, spec.z - 0.68);
+      const hutchSideB = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.12, 0.05), cabinetBodyMat);
+      hutchSideB.name = `COL_LoungeHutchSideB_${spec.id}`;
+      hutchSideB.position.set(hutchX, 1.33, spec.z + 0.68);
+
+      const hutchUpperBox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.52, 1.42), cabinetBodyMat);
+      hutchUpperBox.name = `COL_LoungeHutchCab_${spec.id}`;
+      hutchUpperBox.position.set(hutchX, 1.65, spec.z);
+      hutchUpperBox.castShadow = true;
+      colGroup.add(hutchSideA, hutchSideB, hutchUpperBox);
+
+      // Middle open bookshelf plank + 2 cabinet doors on upper hutch
+      const shelfPlank = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.04, 1.34), deskWoodMat);
+      shelfPlank.position.set(hutchX, 1.14, spec.z);
+      decoGroup.add(shelfPlank);
+
+      for (const dz of [-0.34, 0.34]) {
+        const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.46, 0.64), cabinetDoorMat);
+        doorPanel.position.set(hutchX + inwardDir * 0.185, 1.65, spec.z + dz);
+        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.025), metalMat);
+        handle.position.set(hutchX + inwardDir * 0.21, 1.6, spec.z + dz * 0.28);
+        decoGroup.add(doorPanel, handle);
+      }
+
+      // Colorful textbooks & lab binders lined up on the open hutch shelf
+      for (let b = 0; b < 5; b++) {
+        const bookH = 0.2 + ((idx + b) % 3) * 0.03;
+        const book = new THREE.Mesh(
+          new THREE.BoxGeometry(0.22, bookH, 0.065),
+          new THREE.MeshStandardMaterial({
+            color: bookColors[(idx * 2 + b) % bookColors.length],
+            roughness: 0.65,
+          })
+        );
+        book.position.set(hutchX + inwardDir * 0.02, 1.16 + bookH / 2, spec.z - 0.45 + b * 0.11);
+        decoGroup.add(book);
+      }
+
+      // Desk Owner Nameplate mounted neatly on the upper cabinet facing the room
+      const plaqueTex = makeSignTexture(spec.ownerLabel, spec.subLabel, spec.accent);
+      const plaque = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.74, 0.22),
+        new THREE.MeshBasicMaterial({ map: plaqueTex })
+      );
+      plaque.position.set(hutchX + inwardDir * 0.205, 1.72, spec.z);
+      plaque.rotation.y = spec.side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      decoGroup.add(plaque);
+
+      // 3. Desk Surface Props (laptop, lunch bento, mug, nap cushion)
+      if (spec.hasLaptop) {
+        const lp = new THREE.Group();
+        lp.position.set(deskX + inwardDir * 0.06, 0.78, spec.z - 0.06);
+        lp.rotation.y = spec.side < 0 ? Math.PI / 2 : -Math.PI / 2;
+        const lpBase = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.016, 0.22), metalMat);
+        const lpLid = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.21, 0.015), darkTrimMat);
+        lpLid.position.set(0, 0.105, -0.11);
+        lpLid.rotation.x = -0.22;
+        const lpScr = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.17), screenMat);
+        lpScr.position.set(0, 0.105, -0.098);
+        lpScr.rotation.x = -0.22;
+        lp.add(lpBase, lpLid, lpScr);
+        decoGroup.add(lp);
+      } else {
+        // Open textbook / lab report notebook
+        const bookOpen = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24, 0.02, 0.34),
+          new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.85 })
+        );
+        bookOpen.position.set(deskX + inwardDir * 0.08, 0.78, spec.z - 0.04);
+        decoGroup.add(bookOpen);
+      }
+
+      if (spec.hasBento) {
+        // Cozy lunch bento box + chopsticks on the corner of the desk
+        const bento = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18, 0.075, 0.24),
+          new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.45 })
+        );
+        bento.position.set(deskX + inwardDir * 0.1, 0.808, spec.z + 0.36);
+        const bentoBand = new THREE.Mesh(
+          new THREE.BoxGeometry(0.186, 0.022, 0.246),
+          new THREE.MeshStandardMaterial({ color: '#fef3c7', roughness: 0.5 })
+        );
+        bentoBand.position.set(deskX + inwardDir * 0.1, 0.82, spec.z + 0.36);
+        decoGroup.add(bento, bentoBand);
+      }
+
+      if (spec.hasPillow) {
+        // Soft round nap pillow tucked on the desk for afternoon power naps!
+        const pillow = new THREE.Mesh(
+          new THREE.SphereGeometry(0.13, 12, 10),
+          new THREE.MeshStandardMaterial({ color: spec.accent, roughness: 0.85 })
+        );
+        pillow.scale.set(1.0, 0.48, 1.15);
+        pillow.position.set(deskX + inwardDir * 0.12, 0.82, spec.z - 0.46);
+        decoGroup.add(pillow);
+      }
+
+      // Coffee / tea mug
+      const mug = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.036, 0.085, 10),
+        new THREE.MeshStandardMaterial({ color: spec.accent, roughness: 0.4 })
+      );
+      mug.position.set(deskX + inwardDir * 0.02, 0.812, spec.z + 0.2);
+      decoGroup.add(mug);
+
+      // 4. Ergonomic Swivel Chair facing the wall desk (decorative so seated NPC aligns smoothly!)
+      const chairMat = new THREE.MeshStandardMaterial({ color: spec.accent, roughness: 0.72 });
+      const chair = new THREE.Group();
+      chair.position.set(spec.side * 2.65, 0, spec.z);
+      chair.rotation.y = spec.side < 0 ? -Math.PI / 2 : Math.PI / 2;
+
+      const cSeat = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.08, 0.5), chairMat);
+      cSeat.position.y = 0.43;
+      const cBack = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.66, 0.08), chairMat);
+      cBack.position.set(0, 0.76, -0.22);
+      const cStem = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.35, 10), metalMat);
+      cStem.position.y = 0.21;
+      const cBase = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.045, 12), chairBaseMat);
+      cBase.position.y = 0.035;
+      chair.add(cSeat, cBack, cStem, cBase);
+      decoGroup.add(chair);
+    }
+
+    // -------------------------------------------------------------------------
+    // North Wall Cozy Tea, Microwave & Water Dispenser Pantry Counter
+    // -------------------------------------------------------------------------
+    const pantryBase = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.82, 0.62), cabinetBodyMat);
+    pantryBase.name = 'COL_LoungePantryBase';
+    pantryBase.position.set(-0.35, 0.41, -3.68);
+    pantryBase.castShadow = true;
+    pantryBase.receiveShadow = true;
+    colGroup.add(pantryBase);
+
+    const pantryTop = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.06, 0.68), deskWoodMat);
+    pantryTop.position.set(-0.35, 0.85, -3.68);
+    decoGroup.add(pantryTop);
+
+    // Microwave Oven (for heating grad-student lunch bentos!)
+    const microBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.34, 0.4),
+      new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 })
+    );
+    microBody.position.set(-0.95, 1.05, -3.68);
+    const microWindow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.22),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.2 })
+    );
+    microWindow.position.set(-1.02, 1.05, -3.475);
+    decoGroup.add(microBody, microWindow);
+
+    // Electric Kettle & Snack Jar
+    const kettle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.11, 0.22, 12),
+      new THREE.MeshStandardMaterial({ color: '#0d9488', roughness: 0.35 })
+    );
+    kettle.position.set(-0.22, 0.99, -3.66);
+    const snackJar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.085, 0.085, 0.2, 12),
+      new THREE.MeshStandardMaterial({ color: '#fbbf24', roughness: 0.35 })
+    );
+    snackJar.position.set(0.28, 0.98, -3.66);
+    decoGroup.add(kettle, snackJar);
+
+    // Tall Water Dispenser (飲水機) beside the pantry counter
+    const waterBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46, 1.32, 0.46),
+      new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.4 })
+    );
+    waterBody.name = 'COL_LoungeWaterDispenser';
+    waterBody.position.set(1.22, 0.66, -3.68);
+    waterBody.castShadow = true;
+    colGroup.add(waterBody);
+
+    const waterTank = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.16, 0.42, 14),
+      new THREE.MeshStandardMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.72, roughness: 0.15 })
+    );
+    waterTank.position.set(1.22, 1.53, -3.68);
+    decoGroup.add(waterTank);
+
+    // Corkboard + Pantry Label on North Wall above counter
+    const corkboard = new THREE.Mesh(
+      new THREE.BoxGeometry(1.55, 0.78, 0.06),
+      new THREE.MeshStandardMaterial({ color: '#c49a6c', roughness: 0.82 })
+    );
+    corkboard.position.set(-0.35, 1.98, -3.96);
+    decoGroup.add(corkboard);
   }
 }
