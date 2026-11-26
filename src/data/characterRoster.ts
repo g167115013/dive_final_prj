@@ -549,7 +549,7 @@ export const CHARACTER_PRESETS: CharacterPreset[] = [
     id: 'preset_undergrad_xiaoyu',
     role: 'undergrad',
     title: '小魚（大專生）',
-    subtitle: '小魚 · 黑色長直髮／紅色長袖T／黑灰寬牛仔褲／黑球鞋／穿白袍',
+    subtitle: '小魚 · 黑色長直髮／黑框眼鏡／紅色長袖T／黑灰寬牛仔褲／黑球鞋／穿白袍',
     config: {
       id: 'npc_undergrad_xiaoyu',
       name: '小魚',
@@ -579,7 +579,7 @@ export const CHARACTER_PRESETS: CharacterPreset[] = [
       hasLabCoat: true,
       hasGloves: false,
       gloveColor: '#68b8eb',
-      hasGlasses: false,
+      hasGlasses: true,
       hasIdBadge: true,
       defaultProp: 'sop_manual',
     },
