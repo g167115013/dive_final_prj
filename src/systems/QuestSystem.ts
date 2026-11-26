@@ -1,0 +1,637 @@
+import {
+  SaveManager,
+  createInitialGameProgress,
+  type GameProgressState,
+} from '../core/SaveManager';
+import {
+  BAD_ENDINGS,
+  QUEST_LEVELS,
+  QUEST_ORDER,
+  type BadEndingVariant,
+  type QuestLevelConfig,
+  type QuestStepId,
+} from '../data/quests';
+import type { DoorPortalConfig, ZoneId } from '../data/worldConfig';
+
+export type DoorAccessResult =
+  | { allowed: true }
+  | { allowed: false; reason: 'stage1_quiz_required'; level: QuestLevelConfig }
+  | { allowed: false; reason: 'stage1_incomplete'; message: string }
+  | { allowed: false; reason: 'stage2_quiz_required'; level: QuestLevelConfig }
+  | { allowed: false; reason: 'enrollment_restricted'; message: string }
+  | { allowed: false; reason: 'prof_office_locked'; message: string };
+
+export interface ExitViolationOutcome {
+  violated: boolean;
+  missingItems: string[];
+  sanityPenalty: number;
+  sanity: number;
+  isBadEnding: boolean;
+}
+
+export interface SopActionResult {
+  ok: boolean;
+  message: string;
+  sound: 'wash' | 'equip' | 'locked';
+  labCoatChanged?: boolean;
+  glovesChanged?: boolean;
+}
+
+export interface ScoldOutcome {
+  speaker: string;
+  message: string;
+  sanity: number;
+  isBadEnding: boolean;
+}
+
+const SCOLDING_NPC_IDS = new Set([
+  'preset_professor',
+  'preset_senior',
+  'preset_senior_xiaoping',
+  'preset_senior_jialing',
+  'preset_senior_qijun',
+  'preset_assistant',
+]);
+
+export interface LevelCompletionOutcome {
+  completedLevel: QuestLevelConfig;
+  nextStep: QuestStepId;
+  unlockedLabCoat: boolean;
+  unlockedGloves: boolean;
+  triggeredWeekendRecovery: boolean;
+  triggeredVictory: boolean;
+}
+
+/**
+ * Pure Data-Driven Quest & Stat Machine for 《微累人生》 (Life in Microbiology Lab).
+ * Manages:
+ * - Global PI Approval (0 -> 100) & Sanity / 肝指數 (100 -> 0)
+ * - Strict Door Gating (Stage 1 Quiz -> Main Lab, Stage 1 Clear + Stage 2 Quiz -> P2 Lab)
+ * - Strict Room + NPC Quest Trigger Matching
+ * - Bad Ending & "喝罐蠻牛重新挑戰" Continue recovery (Sanity = 50, checkpoint restart)
+ * - Stage 1 -> 2 "週末睡了兩天" full Sanity recovery (Sanity = 100)
+ */
+export class QuestSystem {
+  private state: GameProgressState;
+
+  constructor() {
+    this.state = SaveManager.loadGameProgress();
+  }
+
+  public getState(): Readonly<GameProgressState> {
+    return this.state;
+  }
+
+  public getCurrentLevel(): QuestLevelConfig | null {
+    if (this.state.step === 'completed') return null;
+    return QUEST_LEVELS[this.state.step];
+  }
+
+  public getHudSummary(): {
+    stepCode: string;
+    objective: string;
+    nextLocation: string;
+    nextTarget: string;
+    approval: number;
+    sanity: number;
+    enrollmentPhase: 'prospect' | 'newly_accepted' | 'active_member';
+    handsWashed: boolean;
+    hasLabCoat: boolean;
+    hasGloves: boolean;
+    isCompleted: boolean;
+  } {
+    const level = this.getCurrentLevel();
+    const isNewlyAccepted = this.state.enrollmentPhase === 'newly_accepted';
+
+    let nextLocation = '全實驗室自由探索';
+    let nextTarget = '已取得《獨立操作許可證》';
+
+    if (isNewlyAccepted) {
+      nextLocation = '室外走廊（從主實驗室南門走出）';
+      nextTarget = '完成錄取報到，再重新進實驗室';
+    } else if (level) {
+      nextLocation = level.requiredRoomLabel;
+      if (level.id === 'stage1_quiz') {
+        nextTarget = '走進【主實驗室大門】參加資格小考';
+      } else if (level.id === 'stage2_quiz') {
+        nextTarget = '走向【P2 實驗室大門】參加資格小考';
+      } else {
+        nextTarget = `找【${level.speakerName}】按 E 觸發考核`;
+      }
+    }
+
+    return {
+      stepCode: isNewlyAccepted
+        ? '錄取報到中'
+        : level
+          ? level.code
+          : '全部通關',
+      objective: isNewlyAccepted
+        ? '請先走出室外走廊完成報到，再重新進主實驗室開始正式訓練'
+        : level
+          ? level.objectiveText
+          : '🎉 恭喜通關《微累人生》！可自由探索實驗室並與大家閒聊',
+      nextLocation,
+      nextTarget,
+      approval: this.state.approval,
+      sanity: this.state.sanity,
+      enrollmentPhase: this.state.enrollmentPhase,
+      handsWashed: this.state.handsWashed,
+      hasLabCoat: this.state.hasLabCoat,
+      hasGloves: this.state.hasGloves,
+      isCompleted: this.state.step === 'completed',
+    };
+  }
+
+  /** True only after player has been accepted by Prof. Jin AND exited to the corridor once! */
+  public isPpeRulesActive(): boolean {
+    return this.state.enrollmentPhase === 'active_member';
+  }
+
+  /**
+   * Evaluates whether the player may walk through a door portal:
+   * - Corridor -> Main Lab requires passing Stage 1 Qualification Quiz
+   * - While 'prospect' (before Prof. Jin accepts player in Lv.0): inside Main Lab, player can ONLY enter Prof. Jin's Office!
+   * - While 'newly_accepted' (just accepted by Prof. Jin): after leaving Prof's Office, player can ONLY exit Main Lab to Corridor!
+   * - While 'active_member': all P1 rooms open; P2 Lab still requires Stage 1 Clear + Stage 2 Quiz!
+   */
+  public evaluateDoorAccess(
+    door: DoorPortalConfig,
+    profAbsenceMessage: string | null = null
+  ): DoorAccessResult {
+    if (door.id === 'door_corridor_to_lab' && !this.state.stage1QuizPassed) {
+      return {
+        allowed: false,
+        reason: 'stage1_quiz_required',
+        level: QUEST_LEVELS.stage1_quiz,
+      };
+    }
+
+    // Whenever Prof. Jin is NOT present (before 10:00, after 16:00, weekend, or away teaching class),
+    // NOBODY may enter Prof. Jin's Office!
+    if (door.id === 'door_lab_to_office' && profAbsenceMessage) {
+      return {
+        allowed: false,
+        reason: 'prof_office_locked',
+        message: profAbsenceMessage,
+      };
+    }
+
+    // Prospect phase (before Prof. Jin accepts player): inside Main Lab, player can ONLY enter Prof. Jin's Office or step back out to Corridor!
+    if (this.state.enrollmentPhase === 'prospect') {
+      if (door.id === 'door_lab_to_p2' || door.id === 'door_lab_to_freezer') {
+        return {
+          allowed: false,
+          reason: 'enrollment_restricted',
+          message: '🔒 你尚未獲得金教授收留成為實驗室成員，目前只能前往【金教授辦公室】面談或退回【室外走廊】！',
+        };
+      }
+      return { allowed: true };
+    }
+
+    // Newly accepted phase: after leaving Prof's Office, player MUST exit Main Lab to Corridor first!
+    if (this.state.enrollmentPhase === 'newly_accepted') {
+      if (door.id === 'door_office_to_lab' || door.id === 'door_lab_to_corridor') {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: 'enrollment_restricted',
+        message:
+          '🔒 金教授已同意收你為學生！請先從下方南門走出【室外走廊】，下一次進入實驗室才正式開始實驗活動！',
+      };
+    }
+
+    if (door.id === 'door_lab_to_p2' && !this.state.stage2QuizPassed) {
+      const idx = QUEST_ORDER.indexOf(this.state.step);
+      const stage2Idx = QUEST_ORDER.indexOf('stage2_quiz');
+      if (idx < stage2Idx) {
+        const curr = this.getCurrentLevel();
+        return {
+          allowed: false,
+          reason: 'stage1_incomplete',
+          message: `🔒 P2 生物安全實驗室尚未解鎖！請先完成 Stage 1 基礎訓練（目前進度：${curr?.code ?? ''}）。`,
+        };
+      }
+      return {
+        allowed: false,
+        reason: 'stage2_quiz_required',
+        level: QUEST_LEVELS.stage2_quiz,
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  /**
+   * Checks whether interacting with `npcPresetId` inside `currentRoom` triggers the active main quest!
+   * Strictly follows user rule: must encounter the designated NPC INSIDE the designated room.
+   */
+  public getMatchingQuestForNpc(npcPresetId: string, currentRoom: ZoneId): QuestLevelConfig | null {
+    // While newly accepted, player must exit to corridor first before starting Lv.1+!
+    if (this.state.enrollmentPhase === 'newly_accepted') return null;
+
+    const level = this.getCurrentLevel();
+    if (!level || level.triggerKind !== 'npc') return null;
+    if (level.speakerPresetId === npcPresetId && level.requiredRoom === currentRoom) {
+      return level;
+    }
+    return null;
+  }
+
+  /**
+   * Deducts Sanity (肝指數) on a wrong SOP answer and persists immediately.
+   * Returns true if Sanity dropped to 0 (triggering Bad Ending).
+   */
+  public applySanityPenalty(penalty: number): { sanity: number; isBadEnding: boolean } {
+    this.state.sanity = Math.max(0, this.state.sanity - Math.max(0, penalty));
+    this.persist();
+    return {
+      sanity: this.state.sanity,
+      isBadEnding: this.state.sanity <= 0,
+    };
+  }
+
+  public pickBadEnding(): BadEndingVariant {
+    const idx = this.state.continueCount % BAD_ENDINGS.length;
+    return BAD_ENDINGS[idx];
+  }
+
+  /**
+   * "喝罐蠻牛重新挑戰" Continue mechanic:
+   * - Restores Sanity to 50 (weakened state, lower error tolerance!)
+   * - Restores Approval to checkpoint snapshot at the start of current level
+   * - Returns checkpoint room & spawn coordinates so player restarts at the current level's start
+   */
+  public continueFromCheckpoint(): {
+    room: ZoneId;
+    x: number;
+    z: number;
+    yaw: number;
+  } {
+    this.state.sanity = 50;
+    this.state.approval = this.state.checkpointApproval;
+    this.state.continueCount += 1;
+    this.persist();
+
+    const curr = this.getCurrentLevel();
+    if (curr) {
+      return { ...curr.retrySpawn };
+    }
+    return { room: 'corridor', x: 0, z: 1.15, yaw: Math.PI };
+  }
+
+  /**
+   * Marks the current quest level complete, awards PI Approval, unlocks equipment/doors,
+   * and triggers Stage 1 -> Stage 2 "週末睡了兩天" full Sanity heal when Lv.2 completes!
+   */
+  public completeCurrentLevel(): LevelCompletionOutcome | null {
+    const completedLevel = this.getCurrentLevel();
+    if (!completedLevel) return null;
+
+    let unlockedLabCoat = false;
+    let unlockedGloves = false;
+    let triggeredWeekendRecovery = false;
+
+    this.state.approval = Math.min(100, this.state.checkpointApproval + completedLevel.approvalReward);
+    this.state.checkpointApproval = this.state.approval;
+
+    if (completedLevel.id === 'stage1_quiz') {
+      this.state.stage1QuizPassed = true;
+    } else if (completedLevel.id === 'lv0_pi_trial') {
+      // Prof. Jin accepts player -> must exit to Corridor once; next lab entry activates PPE SOP!
+      this.state.enrollmentPhase = 'newly_accepted';
+      this.state.handsWashed = false;
+      this.state.hasLabCoat = false;
+      this.state.hasGloves = false;
+      this.state.needsExitWash = false;
+      unlockedLabCoat = false;
+    } else if (completedLevel.id === 'lv2_instruments') {
+      // Stage 1 complete -> hidden "週末睡了兩天" event restores Sanity to 100!
+      this.state.sanity = 100;
+      this.state.weekendRestSeen = true;
+      triggeredWeekendRecovery = true;
+    } else if (completedLevel.id === 'stage2_quiz') {
+      this.state.stage2QuizPassed = true;
+      this.state.handsWashed = true;
+      this.state.hasLabCoat = true;
+      this.state.hasGloves = true;
+      this.state.needsExitWash = true;
+      unlockedGloves = true;
+    }
+
+    const currIdx = QUEST_ORDER.indexOf(completedLevel.id);
+    const nextStep: QuestStepId = QUEST_ORDER[currIdx + 1] ?? 'completed';
+    this.state.step = nextStep;
+
+    if (nextStep === 'completed') {
+      this.state.approval = 100;
+      this.state.checkpointApproval = 100;
+    }
+
+    this.persist();
+
+    return {
+      completedLevel,
+      nextStep,
+      unlockedLabCoat,
+      unlockedGloves,
+      triggeredWeekendRecovery,
+      triggeredVictory: nextStep === 'completed',
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lab Entry / Exit Biosafety SOP & Roaming NPC Scolding (-2 Sanity per encounter)
+  // ---------------------------------------------------------------------------
+
+  public onEnteredMainLabFromCorridor(): void {
+    if (!this.isPpeRulesActive()) return;
+    // Fresh entry from outside corridor: reset handwash state so player performs entry SOP
+    if (!this.state.hasLabCoat && !this.state.hasGloves) {
+      this.state.handsWashed = false;
+      this.state.needsExitWash = false;
+      this.persist();
+    }
+  }
+
+  /**
+   * Called when stepping out of Main Lab into Corridor:
+   * If player was just accepted by Prof. Jin ('newly_accepted'), transitions them to 'active_member'
+   * without any exit penalty so that the NEXT entry into Main Lab begins PPE checks!
+   */
+  public activateMembershipOnCorridorExit(): boolean {
+    if (this.state.enrollmentPhase === 'newly_accepted') {
+      this.state.enrollmentPhase = 'active_member';
+      this.state.handsWashed = false;
+      this.state.hasLabCoat = false;
+      this.state.hasGloves = false;
+      this.state.needsExitWash = false;
+      this.persist();
+      return true;
+    }
+    return false;
+  }
+
+  public getStationActionLabel(kind: 'sink' | 'coat_rack' | 'glove_box'): string {
+    if (kind === 'sink') {
+      if (this.state.hasGloves) return '清洗手套／洗手';
+      if (!this.state.hasLabCoat && this.state.needsExitWash) return '離開前洗手';
+      return this.state.handsWashed ? '再次洗手' : '洗手';
+    }
+    if (kind === 'coat_rack') {
+      return this.state.hasLabCoat ? '脫下實驗衣' : '穿上實驗衣';
+    }
+    return this.state.hasGloves ? '脫下手套' : '戴上手套';
+  }
+
+  /** Entry step 1 / Mid-experiment gloved wash / Exit step 3: Wash hands at sink */
+  public performWashHands(): SopActionResult {
+    if (this.state.hasGloves) {
+      this.state.handsWashed = true;
+      this.persist();
+      return {
+        ok: true,
+        sound: 'wash',
+        message: '🧼 已將戴著的丁腈手套清洗乾淨！（離開實驗室前仍記得脫手套 → 脫實驗衣 → 再洗手）',
+      };
+    }
+
+    if (!this.state.hasLabCoat && this.state.needsExitWash) {
+      this.state.handsWashed = true;
+      this.state.needsExitWash = false;
+      this.persist();
+      return {
+        ok: true,
+        sound: 'wash',
+        message: '🧼 離開前徹底洗手完成！（脫手套 → 脫實驗衣 → 洗手）現在可以安心走出走廊了！',
+      };
+    }
+
+    this.state.handsWashed = true;
+    this.persist();
+    if (!this.state.hasLabCoat) {
+      return {
+        ok: true,
+        sound: 'wash',
+        message: '🧼 雙手已洗淨！下一步請到門口西南側【實驗衣架】穿上實驗衣。',
+      };
+    }
+    return {
+      ok: true,
+      sound: 'wash',
+      message: '🧼 雙手已清洗乾淨！',
+    };
+  }
+
+  /** Entry step 2 / Exit step 2: Put on or remove lab coat */
+  public performToggleLabCoat(): SopActionResult {
+    if (!this.state.hasLabCoat) {
+      if (!this.state.handsWashed) {
+        return {
+          ok: false,
+          sound: 'locked',
+          message: '⚠️ 順序不對！進實驗室請先到實驗桌末端【洗手台】洗手，再來穿實驗衣！',
+        };
+      }
+      this.state.hasLabCoat = true;
+      this.state.needsExitWash = true;
+      this.persist();
+      return {
+        ok: true,
+        sound: 'equip',
+        labCoatChanged: true,
+        message: '🥼 已穿上白色實驗衣！最後一步請到旁邊【丁腈手套站】戴上手套。',
+      };
+    }
+
+    // Removing lab coat -> must remove gloves FIRST!
+    if (this.state.hasGloves) {
+      return {
+        ok: false,
+        sound: 'locked',
+        message: '⚠️ 離開順序反了！請先到【丁腈手套站】脫掉最髒的手套，再回來脫實驗衣！',
+      };
+    }
+    this.state.hasLabCoat = false;
+    this.state.handsWashed = false;
+    this.state.needsExitWash = true;
+    this.persist();
+    return {
+      ok: true,
+      sound: 'equip',
+      labCoatChanged: true,
+      message: '👕 已脫下實驗衣並掛回衣架！離開前最後一步請到【洗手台】徹底洗手。',
+    };
+  }
+
+  /** Entry step 3 / Exit step 1: Put on or remove nitrile gloves */
+  public performToggleGloves(): SopActionResult {
+    if (!this.state.hasGloves) {
+      if (!this.state.handsWashed) {
+        return {
+          ok: false,
+          sound: 'locked',
+          message: '⚠️ 順序不對！進實驗室應依序【① 洗手 → ② 穿實驗衣 → ③ 戴手套】！',
+        };
+      }
+      if (!this.state.hasLabCoat) {
+        return {
+          ok: false,
+          sound: 'locked',
+          message: '⚠️ 順序不對！請先到旁邊【實驗衣架】穿上實驗衣，最後才戴手套！',
+        };
+      }
+      this.state.hasGloves = true;
+      this.state.needsExitWash = true;
+      this.persist();
+      return {
+        ok: true,
+        sound: 'equip',
+        glovesChanged: true,
+        message: '🧤 已戴上丁腈手套！進場 SOP（洗手 → 實驗衣 → 手套）完成，可以安心活動了！',
+      };
+    }
+
+    // Removing gloves is Exit step 1!
+    this.state.hasGloves = false;
+    this.state.needsExitWash = true;
+    this.persist();
+    return {
+      ok: true,
+      sound: 'equip',
+      glovesChanged: true,
+      message: '🧤 已翻脫丁腈手套！離開下一步請到【實驗衣架】脫下實驗衣。',
+    };
+  }
+
+  public isMissingLabPpe(): boolean {
+    if (!this.isPpeRulesActive()) return false;
+    return !this.state.handsWashed || !this.state.hasLabCoat || !this.state.hasGloves;
+  }
+
+  /**
+   * Evaluates exit biosafety SOP AFTER the player steps out from Main Lab into the public Corridor.
+   * Only active once player is an 'active_member'.
+   */
+  public evaluateCorridorExitPenalty(): ExitViolationOutcome {
+    if (!this.isPpeRulesActive()) {
+      return {
+        violated: false,
+        missingItems: [],
+        sanityPenalty: 0,
+        sanity: this.state.sanity,
+        isBadEnding: false,
+      };
+    }
+
+    const missingItems: string[] = [];
+    if (this.state.hasGloves) {
+      missingItems.push('未脫手套');
+    }
+    if (this.state.hasLabCoat) {
+      missingItems.push('未脫實驗衣');
+    }
+    if (this.state.needsExitWash || !this.state.handsWashed) {
+      missingItems.push('離開前未洗手');
+    }
+
+    if (missingItems.length === 0) {
+      return {
+        violated: false,
+        missingItems: [],
+        sanityPenalty: 0,
+        sanity: this.state.sanity,
+        isBadEnding: false,
+      };
+    }
+
+    const penalty = missingItems.length * 5;
+    const { sanity, isBadEnding } = this.applySanityPenalty(penalty);
+    return {
+      violated: true,
+      missingItems,
+      sanityPenalty: penalty,
+      sanity,
+      isBadEnding,
+    };
+  }
+
+  public canNpcScold(npcPresetId: string): boolean {
+    return SCOLDING_NPC_IDS.has(npcPresetId);
+  }
+
+  /**
+   * Called once per encounter when Prof. Jin, Ying Senior, Qiji Senior, or Kirby
+   * bumps into an unequipped player wandering inside Main Lab / P2 Lab (after 20s entry grace).
+   * Deducts 2 Sanity and returns character-specific reprimand text.
+   */
+  public scoldPlayerForMissingPpe(npcPresetId: string): ScoldOutcome | null {
+    if (!this.canNpcScold(npcPresetId) || !this.isMissingLabPpe()) {
+      return null;
+    }
+
+    const missingParts: string[] = [];
+    if (!this.state.handsWashed) missingParts.push('沒洗手');
+    if (!this.state.hasLabCoat) missingParts.push('沒穿實驗衣');
+    if (!this.state.hasGloves) missingParts.push('沒戴手套');
+    const missing = missingParts.join('、');
+
+    const { sanity, isBadEnding } = this.applySanityPenalty(2);
+
+    const linesByNpc: Record<string, { speaker: string; text: string }> = {
+      preset_professor: {
+        speaker: '金教授',
+        text: `😠 金教授譴責：「在實驗室晃來晃去竟然${missing}？！快去洗手穿戴整齊！」（肝指數 -2）`,
+      },
+      preset_senior: {
+        speaker: '小英學姊',
+        text: `😤 小英學姊譴責：「菜鳥！${missing}還敢在實驗室亂晃？別搞髒我的樣本！」（肝指數 -2）`,
+      },
+      preset_senior_xiaoping: {
+        speaker: '小瓶學長',
+        text: `🙂 小瓶學長笑咪咪提醒：「同學，${missing}可不行喔，待會跟老師聊天時我可能會不小心提到你喔～」（肝指數 -2）`,
+      },
+      preset_senior_jialing: {
+        speaker: '佳玲學姊',
+        text: `😐 佳玲學姊冷冷瞪了一眼：「……${missing}。不合規定。」（肝指數 -2）`,
+      },
+      preset_senior_qijun: {
+        speaker: '騎雞學長',
+        text: `😰 騎雞學長譴責：「拜託快去洗手穿實驗衣戴手套啦，你${missing}害我好焦慮……」（肝指數 -2）`,
+      },
+      preset_assistant: {
+        speaker: '卡比',
+        text: `🤨 卡比譴責：「欸菜鳥！別學資深助理穿便服，你${missing}快去門口穿好！」（肝指數 -2）`,
+      },
+    };
+
+    const chosen = linesByNpc[npcPresetId] ?? {
+      speaker: '實驗室前輩',
+      text: `⚠️ 前輩譴責：「在實驗室${missing}違反安全規範！」（肝指數 -2）`,
+    };
+
+    return {
+      speaker: chosen.speaker,
+      message: chosen.text,
+      sanity,
+      isBadEnding,
+    };
+  }
+
+  public saveClockTime(day: number, minute: number): void {
+    this.state.clockDay = Math.max(0, Math.floor(day));
+    this.state.clockMinute = Math.max(0, Math.min(1439, Math.floor(minute)));
+    this.persist();
+  }
+
+  public resetAllProgress(): GameProgressState {
+    this.state = createInitialGameProgress();
+    SaveManager.saveGameProgress(this.state);
+    return this.state;
+  }
+
+  private persist(): void {
+    SaveManager.saveGameProgress(this.state);
+  }
+}
