@@ -1063,10 +1063,60 @@ export class WorldLoader {
     const cryo = LabPropFactory.createProp('centrifuge_box');
     cryo.position.set(-0.28, cfg.height, -0.5);
 
-    benchDecor.add(flask, rack, dish, bottle1, bottle2, cryo);
+    // Compact tabletop cylindrical trash bin (桌上小型圓型垃圾桶 / Tip 廢棄桶)
+    const miniBin = new THREE.Group();
+    miniBin.position.set(0.34, cfg.height, 1.82);
 
-    // Integrated Single-Basin Laboratory Sink mounted cleanly at the South narrow end of the bench!
-    this.buildBenchEndSink(cfg, colGroup, decoGroup);
+    const miniBinBodyMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.45 });
+    const miniBinAccentMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.42 });
+    const miniBinLidMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.45 });
+    const miniBinInnerMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85 });
+
+    const miniBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.115, 0.092, 0.24, 18),
+      miniBinBodyMat
+    );
+    miniBody.position.y = 0.12;
+    miniBody.castShadow = true;
+
+    const miniBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.109, 0.104, 0.045, 18),
+      miniBinAccentMat
+    );
+    miniBand.position.y = 0.145;
+
+    const miniRim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.115, 0.015, 8, 18),
+      miniBinLidMat
+    );
+    miniRim.rotation.x = Math.PI / 2;
+    miniRim.position.y = 0.24;
+
+    const miniOpening = new THREE.Mesh(
+      new THREE.CircleGeometry(0.102, 16),
+      miniBinInnerMat
+    );
+    miniOpening.rotation.x = -Math.PI / 2;
+    miniOpening.position.y = 0.236;
+
+    // Classic flip/swing half-lid perched cleanly on top
+    const miniSwingLid = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.112, 0.116, 0.04, 18, 1, false, 0, Math.PI),
+      miniBinLidMat
+    );
+    miniSwingLid.position.y = 0.258;
+    miniSwingLid.rotation.y = Math.PI * 0.15;
+
+    miniBin.add(miniBody, miniBand, miniRim, miniOpening, miniSwingLid);
+
+    benchDecor.add(flask, rack, dish, bottle1, bottle2, cryo, miniBin);
+
+    // South narrow end fixture: either single-basin lab sink (Bench B & C) or twin pedal trash bins (Bench A & D)
+    if (cfg.endFixture === 'trash') {
+      this.buildBenchEndTrashBins(cfg, colGroup, decoGroup);
+    } else {
+      this.buildBenchEndSink(cfg, colGroup, decoGroup);
+    }
 
     // Tucked lab stools on outer sides
     const stoolSide = cfg.x < 0 ? -1 : 1;
@@ -1184,6 +1234,79 @@ export class WorldLoader {
     sinkGroup.add(handle);
 
     decoGroup.add(sinkGroup);
+  }
+
+  /**
+   * Twin foot-pedal laboratory trash bins (General Waste + Recycling) neatly tucked
+   * at the South narrow end of outer benches (Bench A & Bench D).
+   */
+  private static buildBenchEndTrashBins(
+    cfg: BenchConfig,
+    colGroup: THREE.Group,
+    decoGroup: THREE.Group
+  ): void {
+    const binCenterZ = cfg.z + cfg.depth / 2 + 0.34;
+    const pedalMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.3, metalness: 0.65 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 });
+
+    // Single tidy collider covering the twin trash bin pair
+    const binCol = new THREE.Mesh(
+      new THREE.BoxGeometry(1.12, 0.78, 0.56),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    binCol.name = `COL_${cfg.id}_TrashBins`;
+    binCol.position.set(cfg.x, 0.39, binCenterZ);
+    colGroup.add(binCol);
+
+    const bins: Array<{
+      xOff: number;
+      bodyColor: string;
+      lidColor: string;
+      title: string;
+      sub: string;
+    }> = [
+      { xOff: -0.28, bodyColor: '#475569', lidColor: '#94a3b8', title: '一般垃圾', sub: 'TRASH' },
+      { xOff: 0.28, bodyColor: '#0284c7', lidColor: '#38bdf8', title: '資源回收', sub: 'RECYCLE' },
+    ];
+
+    for (const b of bins) {
+      const binGroup = new THREE.Group();
+      binGroup.position.set(cfg.x + b.xOff, 0, binCenterZ);
+
+      const bodyMat = new THREE.MeshStandardMaterial({ color: b.bodyColor, roughness: 0.55 });
+      const lidMat = new THREE.MeshStandardMaterial({ color: b.lidColor, roughness: 0.42 });
+
+      // Tapered square-ish pedal bin body
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.64, 0.44), bodyMat);
+      body.position.y = 0.32;
+      body.castShadow = true;
+      body.receiveShadow = true;
+
+      // Dark upper collar trim
+      const collar = new THREE.Mesh(new THREE.BoxGeometry(0.49, 0.05, 0.47), rimMat);
+      collar.position.y = 0.65;
+
+      // Slightly angled hinged dome lid on top
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.075, 0.45), lidMat);
+      lid.position.set(0, 0.71, -0.01);
+      lid.rotation.x = 0.06;
+      lid.castShadow = true;
+
+      // Silver foot pedal sticking out at the South front base
+      const pedal = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.035, 0.09), pedalMat);
+      pedal.position.set(0, 0.045, 0.245);
+
+      // Crisp front label plaque
+      const labelTex = makeSignTexture(b.title, b.sub, b.lidColor);
+      const label = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.36, 0.14),
+        new THREE.MeshBasicMaterial({ map: labelTex })
+      );
+      label.position.set(0, 0.42, 0.226);
+
+      binGroup.add(body, collar, lid, pedal, label);
+      decoGroup.add(binGroup);
+    }
   }
 
   /**

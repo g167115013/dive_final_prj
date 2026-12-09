@@ -45,6 +45,16 @@ export interface GameProgressState {
   clockDay: number;
   /** Persisted in-game minute of day (0..1439) */
   clockMinute: number;
+  /** Monday dayCounter currently assigned for weekly trash duty (null if none pending) */
+  trashDutyDay: number | null;
+  /** Bench IDs whose tabletop mini bins have been collected for current Monday duty */
+  trashCollectedBenches: string[];
+  /** Number of collected mini-bin bags currently carried in hand waiting to be dumped */
+  trashCarryingCount: number;
+  /** Last Monday dayCounter on which trash duty was completed */
+  trashCompletedDay: number | null;
+  /** Last Monday dayCounter on which overdue penalty (-5 Sanity) was applied */
+  trashPenalizedDay: number | null;
 }
 
 export interface SaveDataV1 {
@@ -76,6 +86,11 @@ export function createInitialGameProgress(): GameProgressState {
     continueCount: 0,
     clockDay: 1,
     clockMinute: 10 * 60 + 15,
+    trashDutyDay: null,
+    trashCollectedBenches: [],
+    trashCarryingCount: 0,
+    trashCompletedDay: null,
+    trashPenalizedDay: null,
   };
 }
 
@@ -167,6 +182,20 @@ export class SaveManager {
     const clamp = (v: unknown, fallback: number, min = 0, max = 100): number =>
       typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : fallback;
 
+    const optionalDay = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : null;
+
+    const validBenchIds = new Set(['Bench_A', 'Bench_B', 'Bench_C', 'Bench_D']);
+    const collectedBenches = Array.isArray(saved.trashCollectedBenches)
+      ? Array.from(
+          new Set(
+            saved.trashCollectedBenches.filter(
+              (id): id is string => typeof id === 'string' && validBenchIds.has(id)
+            )
+          )
+        )
+      : [];
+
     return {
       step,
       enrollmentPhase,
@@ -183,6 +212,11 @@ export class SaveManager {
       continueCount: clamp(saved.continueCount, 0, 0, 999),
       clockDay: clamp(saved.clockDay, base.clockDay, 0, 99999),
       clockMinute: clamp(saved.clockMinute, base.clockMinute, 0, 1439),
+      trashDutyDay: optionalDay(saved.trashDutyDay),
+      trashCollectedBenches: collectedBenches,
+      trashCarryingCount: clamp(saved.trashCarryingCount, 0, 0, 4),
+      trashCompletedDay: optionalDay(saved.trashCompletedDay),
+      trashPenalizedDay: optionalDay(saved.trashPenalizedDay),
     };
   }
 

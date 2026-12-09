@@ -957,9 +957,15 @@ export class NpcDirector {
   }
 
   /** Synchronizes initial NPC attendance with LabClock immediately on startup or time skip. */
-  public syncPresenceWithClock(labClock: LabClock): void {
+  public syncPresenceWithClock(
+    labClock: LabClock,
+    guaranteedBossPresetId: string | null = null
+  ): void {
     for (const e of this.entities) {
-      e.setPresence(labClock.isNpcPresent(e.schedule.presetId));
+      const shouldBePresent =
+        e.schedule.presetId === guaranteedBossPresetId ||
+        labClock.isNpcPresent(e.schedule.presetId);
+      e.setPresence(shouldBePresent);
     }
     this.syncVisibility();
   }
@@ -990,12 +996,14 @@ export class NpcDirector {
     dt: number,
     playerPos: THREE.Vector3,
     activeRoomBvh: MeshBVH,
-    labClock: LabClock
+    labClock: LabClock,
+    guaranteedBossPresetId: string | null = null
   ): void {
     const officeOpen = labClock.isOfficeOpen();
 
     for (const e of this.entities) {
-      const shouldBePresent = labClock.isNpcPresent(e.schedule.presetId);
+      const isGuaranteedBoss = e.schedule.presetId === guaranteedBossPresetId;
+      const shouldBePresent = isGuaranteedBoss || labClock.isNpcPresent(e.schedule.presetId);
       e.setPresence(shouldBePresent);
 
       const wasVisible = e.character.root.parent === this.scene;
@@ -1029,7 +1037,9 @@ export class NpcDirector {
         }
       }
 
-      const loungeBreakLabel = labClock.getNpcLoungeBreakLabel(e.schedule.presetId);
+      const loungeBreakLabel = isGuaranteedBoss
+        ? null
+        : labClock.getNpcLoungeBreakLabel(e.schedule.presetId);
       e.update(
         dt,
         inActive,

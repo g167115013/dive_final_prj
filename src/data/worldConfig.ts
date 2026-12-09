@@ -48,6 +48,8 @@ export interface BenchConfig {
   width: number;
   depth: number;
   height: number;
+  /** Fixture mounted at the South narrow end of the bench */
+  endFixture: 'sink' | 'trash';
 }
 
 export interface FreezerUnitConfig {
@@ -98,17 +100,19 @@ export const WORLD_CONSTANTS = {
 
 /** 4 vertical (North-South) laboratory benches inside the standalone Main Lab scene */
 export const MAIN_LAB_BENCHES: BenchConfig[] = [
-  { id: 'Bench_A', label: 'Bench A · 西外實驗桌', x: -4.7, z: -0.25, width: 1.25, depth: 5.2, height: 0.88 },
-  { id: 'Bench_B', label: 'Bench B · 西內實驗桌', x: -2.15, z: -0.25, width: 1.25, depth: 5.2, height: 0.88 },
-  { id: 'Bench_C', label: 'Bench C · 東內實驗桌', x: 2.15, z: -0.25, width: 1.25, depth: 5.2, height: 0.88 },
-  { id: 'Bench_D', label: 'Bench D · 東外實驗桌', x: 4.7, z: -0.25, width: 1.25, depth: 5.2, height: 0.88 },
+  { id: 'Bench_A', label: 'Bench A · 西外實驗桌', x: -4.7, z: -0.25, width: 1.25, depth: 5.2, height: 0.88, endFixture: 'trash' },
+  { id: 'Bench_B', label: 'Bench B · 西內實驗桌', x: -2.15, z: -0.25, width: 1.25, depth: 5.2, height: 0.88, endFixture: 'sink' },
+  { id: 'Bench_C', label: 'Bench C · 東內實驗桌', x: 2.15, z: -0.25, width: 1.25, depth: 5.2, height: 0.88, endFixture: 'sink' },
+  { id: 'Bench_D', label: 'Bench D · 東外實驗桌', x: 4.7, z: -0.25, width: 1.25, depth: 5.2, height: 0.88, endFixture: 'trash' },
 ];
 
 export interface LabSopStationConfig {
   id: string;
-  kind: 'sink' | 'coat_rack' | 'glove_box';
+  kind: 'sink' | 'coat_rack' | 'glove_box' | 'mini_trash' | 'big_trash';
   room: ZoneId;
   label: string;
+  /** Bench ID for tabletop mini trash bins */
+  benchId?: string;
   x: number;
   y: number;
   z: number;
@@ -116,18 +120,25 @@ export interface LabSopStationConfig {
 }
 
 /**
- * Interactive biosafety entry/exit SOP stations:
+ * Interactive biosafety entry/exit SOP stations & Monday trash duty bins:
  * Entry order:  Wash Hands (sink) -> Put on Lab Coat (coat_rack) -> Put on Gloves (glove_box)
  * Exit order:   Remove Gloves (glove_box) -> Remove Lab Coat (coat_rack) -> Wash Hands (sink)
+ * Monday Duty:  Collect all 4 tabletop mini_trash bins -> Dump into Bench A or Bench D big_trash bin
  */
 export const LAB_SOP_STATIONS: LabSopStationConfig[] = [
-  { id: 'sink_bench_a', kind: 'sink', room: 'main_lab', label: 'Bench A 洗手台', x: -4.7, y: 1.45, z: 2.75, interactRadius: 1.65 },
   { id: 'sink_bench_b', kind: 'sink', room: 'main_lab', label: 'Bench B 洗手台', x: -2.15, y: 1.45, z: 2.75, interactRadius: 1.65 },
   { id: 'sink_bench_c', kind: 'sink', room: 'main_lab', label: 'Bench C 洗手台', x: 2.15, y: 1.45, z: 2.75, interactRadius: 1.65 },
-  { id: 'sink_bench_d', kind: 'sink', room: 'main_lab', label: 'Bench D 洗手台', x: 4.7, y: 1.45, z: 2.75, interactRadius: 1.65 },
   { id: 'sink_wash_area', kind: 'sink', room: 'main_lab', label: '洗滌區洗手槽', x: -6.95, y: 1.45, z: 1.98, interactRadius: 1.65 },
   { id: 'station_coat_rack', kind: 'coat_rack', room: 'main_lab', label: '實驗衣架', x: -3.1, y: 2.05, z: 4.65, interactRadius: 1.75 },
   { id: 'station_glove_box', kind: 'glove_box', room: 'main_lab', label: '丁腈手套站', x: -4.9, y: 1.55, z: 4.65, interactRadius: 1.75 },
+  // 4 tabletop mini cylindrical trash bins (Bench A ~ D) for weekly Monday duty
+  { id: 'mini_trash_bench_a', kind: 'mini_trash', room: 'main_lab', benchId: 'Bench_A', label: 'Bench A 桌上小垃圾桶', x: -4.36, y: 1.25, z: 1.57, interactRadius: 1.85 },
+  { id: 'mini_trash_bench_b', kind: 'mini_trash', room: 'main_lab', benchId: 'Bench_B', label: 'Bench B 桌上小垃圾桶', x: -1.81, y: 1.25, z: 1.57, interactRadius: 1.85 },
+  { id: 'mini_trash_bench_c', kind: 'mini_trash', room: 'main_lab', benchId: 'Bench_C', label: 'Bench C 桌上小垃圾桶', x: 2.49, y: 1.25, z: 1.57, interactRadius: 1.85 },
+  { id: 'mini_trash_bench_d', kind: 'mini_trash', room: 'main_lab', benchId: 'Bench_D', label: 'Bench D 桌上小垃圾桶', x: 5.04, y: 1.25, z: 1.57, interactRadius: 1.85 },
+  // 2 big bench-end trash bins (Bench A & Bench D, where sinks used to be)
+  { id: 'big_trash_bench_a', kind: 'big_trash', room: 'main_lab', label: 'Bench A 末端大垃圾桶', x: -4.7, y: 1.15, z: 2.75, interactRadius: 1.8 },
+  { id: 'big_trash_bench_d', kind: 'big_trash', room: 'main_lab', label: 'Bench D 末端大垃圾桶', x: 4.7, y: 1.15, z: 2.75, interactRadius: 1.8 },
 ];
 
 /** 5 cold-storage units inside the standalone Freezer Room scene */

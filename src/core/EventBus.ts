@@ -91,6 +91,10 @@ export interface GameEvents extends Record<string, unknown> {
     hasLabCoat: boolean;
     hasGloves: boolean;
     isCompleted: boolean;
+    trashDutyActive: boolean;
+    trashCollectedCount: number;
+    trashTotalCount: number;
+    trashCarryingCount: number;
   };
   'clock:updated': {
     fullLabel: string;
@@ -100,6 +104,9 @@ export interface GameEvents extends Record<string, unknown> {
   'toast:show': {
     message: string;
     tone: 'info' | 'success' | 'warn' | 'danger';
+  };
+  'duty:overdue': {
+    message: string;
   };
   'player:profile': {
     name: string;

@@ -165,7 +165,7 @@ export const QUEST_LEVELS: Record<Exclude<QuestStepId, 'completed'>, QuestLevelC
             label: '到實驗桌端點洗手台，使用肥皂與清水徹底洗手並以擦手紙擦乾。',
             isCorrect: true,
             feedback:
-              '卡比：「沒錯！這就是為什麼我們每張實驗桌末端都裝了單槽洗手台，進進出出都要記得洗手！」',
+              '卡比：「沒錯！這就是為什麼我們中央兩條實驗桌末端都裝了單槽洗手台，進進出出都要記得洗手！」',
           },
           {
             label: '只噴一點點酒精揮發就好，不用碰水。',

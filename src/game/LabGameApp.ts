@@ -116,6 +116,42 @@ function makePpeWarningTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function makeTrashDutyMarkerTexture(text: string, bgColor: string, borderColor: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 84;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const r = 20;
+    ctx.beginPath();
+    ctx.moveTo(r + 6, 8);
+    ctx.lineTo(250 - r, 8);
+    ctx.quadraticCurveTo(250, 8, 250, 8 + r);
+    ctx.lineTo(250, 76 - r);
+    ctx.quadraticCurveTo(250, 76, 250 - r, 76);
+    ctx.lineTo(r + 6, 76);
+    ctx.quadraticCurveTo(6, 76, 6, 76 - r);
+    ctx.lineTo(6, 8 + r);
+    ctx.quadraticCurveTo(6, 8, r + 6, 8);
+    ctx.closePath();
+
+    ctx.fillStyle = bgColor;
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = borderColor;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 28px "Microsoft JhengHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 128, 43);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function headingToCompass(deg: number): string {
   const dirs = ['N 北', 'NE 東北', 'E 東', 'SE 東南', 'S 南', 'SW 西南', 'W 西', 'NW 西北'];
   const normalized = ((deg % 360) + 360) % 360;
@@ -152,6 +188,12 @@ export class LabGameApp {
   private readonly storyModal: StoryModal;
   private readonly playerNameSprite: THREE.Sprite;
   private readonly ppeWarningSprite: THREE.Sprite;
+  private readonly trashDutyMarkerGroup = new THREE.Group();
+  private readonly trashDutyMarkers: Array<{
+    station: LabSopStationConfig;
+    sprite: THREE.Sprite;
+    baseY: number;
+  }> = [];
 
   private currentRoom: LoadedRoom;
   private isTransitioning = false;
@@ -176,6 +218,8 @@ export class LabGameApp {
   private loungeRemindCooldown = 0;
   private transitionTimerId: number | null = null;
   private toastTimerId: number | null = null;
+  private dutyOverdueTimerId: number | null = null;
+  private dutyOverdueActive = false;
 
   // Cached DOM references (updated exclusively via EventBus listeners)
   private zoneNameEl!: HTMLElement;
@@ -191,6 +235,7 @@ export class LabGameApp {
   private sanityValEl!: HTMLElement;
   private sanityBarEl!: HTMLElement;
   private topQuestBannerEl!: HTMLElement;
+  private mondayDutyBannerEl!: HTMLElement;
   private compassEl!: HTMLElement;
   private metricsEl!: HTMLElement;
   private touchLayerEl!: HTMLElement;
@@ -221,7 +266,10 @@ export class LabGameApp {
     // 2. Spawn persistent autonomous multi-room NPCs & initialize lab clock from saved progress
     this.labClock = new LabClock(progress.clockDay, progress.clockMinute);
     this.npcDirector = new NpcDirector(this.engine.scene, startRoom);
-    this.npcDirector.syncPresenceWithClock(this.labClock);
+    this.npcDirector.syncPresenceWithClock(
+      this.labClock,
+      this.questSystem.getGuaranteedQuestBossPresetId()
+    );
 
     const savedProfile = SaveManager.loadPlayerProfile();
     const initialProfile: CharacterConfig = {
@@ -258,6 +306,28 @@ export class LabGameApp {
     this.ppeWarningSprite.renderOrder = 10;
     this.ppeWarningSprite.visible = false;
     this.playerCharacter.root.add(this.ppeWarningSprite);
+
+    // Floating 3D markers above bench mini trash bins & big trash bins during Monday Trash Duty
+    this.trashDutyMarkerGroup.name = 'DECO_MondayTrashDutyMarkers';
+    for (const st of LAB_SOP_STATIONS) {
+      if (st.kind !== 'mini_trash' && st.kind !== 'big_trash') continue;
+      const isMini = st.kind === 'mini_trash';
+      const tex = makeTrashDutyMarkerTexture(
+        isMini ? '🗑️ 收小垃圾' : '♻️ 倒進大桶',
+        isMini ? 'rgba(146, 64, 14, 0.92)' : 'rgba(6, 95, 70, 0.92)',
+        isMini ? '#fbbf24' : '#34d399'
+      );
+      const sp = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: tex, transparent: true })
+      );
+      sp.scale.set(1.22, 0.4, 1);
+      const baseY = isMini ? 1.56 : 1.38;
+      sp.position.set(st.x, baseY, st.z);
+      sp.visible = false;
+      this.trashDutyMarkerGroup.add(sp);
+      this.trashDutyMarkers.push({ station: st, sprite: sp, baseY });
+    }
+    this.engine.scene.add(this.trashDutyMarkerGroup);
 
     // 3. Build HUD, modals & fade curtain BEFORE InputManager
     this.customizerModal = new CharacterCustomizerModal(document.body);
@@ -319,7 +389,8 @@ export class LabGameApp {
         dt,
         this.playerController.position,
         this.currentRoom.playerBvh,
-        this.labClock
+        this.labClock,
+        this.questSystem.getGuaranteedQuestBossPresetId()
       );
       this.emitClockUpdate(false);
 
@@ -334,6 +405,7 @@ export class LabGameApp {
       }
 
       this.updatePpeWarningIcon(elapsed);
+      this.updateTrashDutyMarkers(elapsed);
       if (!this.isTransitioning && !modalOpen) {
         if (this.labEntryGraceTimer > 0) {
           this.labEntryGraceTimer = Math.max(0, this.labEntryGraceTimer - dt);
@@ -375,6 +447,9 @@ export class LabGameApp {
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
     }
+    if (this.dutyOverdueTimerId !== null) {
+      window.clearTimeout(this.dutyOverdueTimerId);
+    }
     this.customizerModal.close();
     this.storyModal.close();
     const spriteMat = this.playerNameSprite.material as THREE.SpriteMaterial;
@@ -383,6 +458,12 @@ export class LabGameApp {
     const warnMat = this.ppeWarningSprite.material as THREE.SpriteMaterial;
     warnMat.map?.dispose();
     warnMat.dispose();
+    for (const m of this.trashDutyMarkers) {
+      const mat = m.sprite.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+      mat.dispose();
+    }
+    this.engine.scene.remove(this.trashDutyMarkerGroup);
     this.engine.dispose();
     this.audioManager.dispose();
     this.inputManager.dispose();
@@ -675,16 +756,23 @@ export class LabGameApp {
     }
 
     // Only activate Sink / Coat Rack / Glove Station interactions once player is an active lab member!
+    // Monday Trash Duty mini_trash / big_trash stations activate whenever Monday Duty is active!
     let closestStation: LabSopStationConfig | null = null;
     let closestStationDist = Infinity;
-    if (this.questSystem.isPpeRulesActive()) {
-      for (const st of LAB_SOP_STATIONS) {
-        if (st.room !== roomId) continue;
-        const d = Math.hypot(st.x - playerPos.x, st.z - playerPos.z);
-        if (d <= st.interactRadius && d < closestStationDist) {
-          closestStationDist = d;
-          closestStation = st;
-        }
+    const ppeActive = this.questSystem.isPpeRulesActive();
+    for (const st of LAB_SOP_STATIONS) {
+      if (st.room !== roomId) continue;
+      if (st.kind === 'mini_trash') {
+        if (!ppeActive || !this.questSystem.canCollectMiniTrash(st.benchId)) continue;
+      } else if (st.kind === 'big_trash') {
+        if (!ppeActive || !this.questSystem.canDumpBigTrash()) continue;
+      } else {
+        if (!ppeActive) continue;
+      }
+      const d = Math.hypot(st.x - playerPos.x, st.z - playerPos.z);
+      if (d <= st.interactRadius && d < closestStationDist) {
+        closestStationDist = d;
+        closestStation = st;
       }
     }
 
@@ -768,14 +856,23 @@ export class LabGameApp {
   }
 
   private interactWithStation(station: LabSopStationConfig): void {
+    const wasDutyActive = this.questSystem.isTrashDutyActive();
     const result =
       station.kind === 'sink'
         ? this.questSystem.performWashHands()
         : station.kind === 'coat_rack'
           ? this.questSystem.performToggleLabCoat()
-          : this.questSystem.performToggleGloves();
+          : station.kind === 'glove_box'
+            ? this.questSystem.performToggleGloves()
+            : station.kind === 'mini_trash'
+              ? this.questSystem.performCollectMiniTrash(station.benchId ?? '', station.label)
+              : this.questSystem.performDumpBigTrash(station.label);
 
-    if (result.sound === 'wash') {
+    const justCompletedDuty = wasDutyActive && !this.questSystem.isTrashDutyActive() && result.ok;
+
+    if (justCompletedDuty) {
+      this.audioManager.playLevelUp();
+    } else if (result.sound === 'wash') {
       this.audioManager.playWaterWash();
     } else if (result.sound === 'equip') {
       this.audioManager.playEquip();
@@ -899,9 +996,10 @@ export class LabGameApp {
     if (roomId !== 'main_lab') return false;
     const pos = this.playerController.position;
 
-    // 1. Near any sink, lab coat rack, or glove box station
+    // 1. Near any sink, lab coat rack, or glove box station (not trash bins!)
     for (const st of LAB_SOP_STATIONS) {
       if (st.room !== roomId) continue;
+      if (st.kind !== 'sink' && st.kind !== 'coat_rack' && st.kind !== 'glove_box') continue;
       const safeRadius = st.interactRadius + 0.55;
       if (Math.hypot(st.x - pos.x, st.z - pos.z) <= safeRadius) {
         return true;
@@ -975,6 +1073,29 @@ export class LabGameApp {
     }
   }
 
+  /**
+   * Animates floating 3D guide tags above uncollected tabletop mini bins & big bench-end bins
+   * inside Main Lab whenever the weekly Monday trash duty is active.
+   */
+  private updateTrashDutyMarkers(elapsed: number): void {
+    const inMainLab = this.currentRoom.config.id === 'main_lab';
+    const dutyActive = inMainLab && this.questSystem.isPpeRulesActive() && this.questSystem.isTrashDutyActive();
+    this.trashDutyMarkerGroup.visible = dutyActive;
+    if (!dutyActive) return;
+
+    const bob = Math.sin(elapsed * 4.2) * 0.06;
+    for (const m of this.trashDutyMarkers) {
+      const show =
+        m.station.kind === 'mini_trash'
+          ? this.questSystem.canCollectMiniTrash(m.station.benchId)
+          : this.questSystem.canDumpBigTrash();
+      m.sprite.visible = show;
+      if (show) {
+        m.sprite.position.y = m.baseY + bob;
+      }
+    }
+  }
+
   private clearProximityHints(): void {
     if (this.lastHintLabel !== '') {
       this.lastHintLabel = '';
@@ -1018,6 +1139,78 @@ export class LabGameApp {
 
     if (quest) {
       this.launchQuestChallenge(quest);
+      return;
+    }
+
+    // Special interactive confrontation with Teacher Wang: "你考過環安衛了沒??"
+    // Player can reply: 已經通過 / 還沒考 / 關你屁事 (furious -5 Sanity!)
+    if (npc.schedule.presetId === 'preset_teacher_wang') {
+      const playerName = this.playerCharacter.getConfig().name;
+      const passedEhs = this.questSystem.getState().stage1QuizPassed;
+
+      this.storyModal.openCasualDialogue({
+        speaker: '王老師',
+        roleTag: '走廊環安衛巡邏老師',
+        lines: [`「欸！${playerName}！站住！你考過環安衛了沒？？」`],
+        replyChoices: [
+          {
+            label: '✅「已經通過」',
+            style: 'polite',
+            onChoose: () => ({
+              replyLines: passedEhs
+                ? [
+                    '「哼！已經通過了算你識相！」',
+                    '「別以為考過一次就能鬆懈，進實驗室一樣要乖乖遵守環安衛與 SOP，今年複訓也別忘了！」',
+                  ]
+                : [
+                    '「少在那邊唬我！！環安衛通過名單裡根本還沒看到你的名字！」',
+                    '「還不快走到前面【主實驗室大門】把基礎安全測驗考過，別想混進去！」',
+                  ],
+            }),
+          },
+          {
+            label: '😅「還沒考」',
+            style: 'polite',
+            onChoose: () => ({
+              replyLines: passedEhs
+                ? [
+                    '「欸？系統裡明明已經有你通過基礎安全測驗的紀錄啦——」',
+                    '「算了，有危機意識是好事！記得每年複訓都要準時考，快去忙實驗吧！」',
+                  ]
+                : [
+                    '「還沒考還敢在走廊晃來晃去？！」',
+                    '「趕快去前面【主實驗室大門】把環安衛安全測驗考過，沒考過絕對不准進實驗室！」',
+                  ],
+            }),
+          },
+          {
+            label: '💢「關你屁事」',
+            style: 'cheeky',
+            onChoose: () => {
+              this.audioManager.playWrong();
+              const res = this.questSystem.applySanityPenalty(5);
+              this.emitGameProgress();
+              return {
+                replyLines: [
+                  '「你說什麼？！！『關我屁事』？！！你一個菜鳥竟敢這樣跟老師頂嘴？！！」',
+                  '「我是這層樓的環安衛稽核老師！信不信我立刻去跟金教授告狀、把你的實驗室門禁鎖起來？！氣死我了！！（肝指數 -5）」',
+                ],
+                penaltyBannerText: '🤬 王老師爆怒！！肝指數 -5',
+                sanityPenalty: 5,
+                isBadEnding: res.isBadEnding,
+              };
+            },
+          },
+        ],
+        onBadEnding: () => {
+          this.npcDirector.setNpcConversationPaused(null);
+          this.triggerBadEndingFlow('嗆王老師「關你屁事」導致王老師爆怒');
+        },
+        onClose: () => {
+          this.npcDirector.setNpcConversationPaused(null);
+          this.inputManager.setInputLocked(false);
+        },
+      });
       return;
     }
 
@@ -1144,13 +1337,21 @@ export class LabGameApp {
           this.emitToast('🧤 已解鎖 P2 門禁並配戴【丁腈防護手套】！', 'success');
         }
 
+        this.npcDirector.syncPresenceWithClock(
+          this.labClock,
+          this.questSystem.getGuaranteedQuestBossPresetId()
+        );
         this.emitGameProgress();
         this.emitPlayerProfile(this.playerCharacter.getConfig());
+        this.syncWeeklyTrashDutyWithClock(true);
 
         if (outcome.triggeredWeekendRecovery) {
           this.storyModal.openWeekendRecovery(() => {
             this.labClock.skipToMondayMorning();
-            this.npcDirector.syncPresenceWithClock(this.labClock);
+            this.npcDirector.syncPresenceWithClock(
+              this.labClock,
+              this.questSystem.getGuaranteedQuestBossPresetId()
+            );
             this.questSystem.saveClockTime(
               this.labClock.getDayCounter(),
               this.labClock.getMinuteOfDay()
@@ -1307,6 +1508,36 @@ export class LabGameApp {
       this.lastSavedClockMinute = currMin;
       this.questSystem.saveClockTime(this.labClock.getDayCounter(), currMin);
     }
+
+    this.syncWeeklyTrashDutyWithClock(false);
+  }
+
+  /**
+   * Checks whether Monday weekly trash duty should activate or whether an earlier Monday's
+   * uncompleted trash duty has expired past midnight (-5 Sanity penalty + notice).
+   */
+  private syncWeeklyTrashDutyWithClock(suppressFreshToast: boolean): void {
+    const res = this.questSystem.syncWeeklyTrashDuty(this.labClock.getDayCounter());
+    if (!res.activatedNewDuty && !res.overduePenaltyTriggered) return;
+
+    this.emitGameProgress();
+
+    if (res.overduePenaltyTriggered) {
+      this.audioManager.playWrong();
+      this.eventBus.emit('duty:overdue', {
+        message:
+          res.message?.replace(/^⚠️\s*/, '🚨 ') ??
+          '🚨 你是本週值日生，未在週一結束前清理垃圾，扣肝指數 5！',
+      });
+      if (res.isBadEnding) {
+        this.triggerBadEndingFlow('週一值日生未清理實驗桌垃圾');
+      }
+      return;
+    }
+
+    if (res.activatedNewDuty && res.message && !suppressFreshToast) {
+      this.emitToast(res.message, 'warn');
+    }
   }
 
   private advanceLabTime(mode: 'plus1h' | 'nextMorning'): void {
@@ -1317,8 +1548,16 @@ export class LabGameApp {
     } else {
       this.labClock.skipToNextMorning();
     }
-    this.npcDirector.syncPresenceWithClock(this.labClock);
+    this.npcDirector.syncPresenceWithClock(
+      this.labClock,
+      this.questSystem.getGuaranteedQuestBossPresetId()
+    );
+    const prevSanity = this.questSystem.getState().sanity;
+    const prevDutyActive = this.questSystem.isTrashDutyActive();
     this.emitClockUpdate(true);
+    const dutyToastJustFired =
+      this.questSystem.getState().sanity < prevSanity ||
+      (!prevDutyActive && this.questSystem.isTrashDutyActive());
 
     const fmt = this.labClock.getFormattedTime();
     const present = this.npcDirector.getPresentNpcCount();
@@ -1327,18 +1566,22 @@ export class LabGameApp {
     // If player was inside Prof's office when BOTH Prof. Jin and Xiaoping left, step player out to Main Lab
     if (this.currentRoom.config.id === 'prof_office' && !officeOpen) {
       this.performRoomSwitch('main_lab', { x: 0, z: -3.55, yaw: 0 }, () => {
-        this.emitToast(
-          `⏰ 時間來到 ${fmt.fullLabel}，金教授與小瓶學長皆已不在，已自動離開辦公室。`,
-          'info'
-        );
+        if (!dutyToastJustFired) {
+          this.emitToast(
+            `⏰ 時間來到 ${fmt.fullLabel}，金教授與小瓶學長皆已不在，已自動離開辦公室。`,
+            'info'
+          );
+        }
       });
       return;
     }
 
-    this.emitToast(
-      `⏰ 時間快轉至 ${fmt.fullLabel}（目前實驗室區域在場 ${present} 位成員）`,
-      'info'
-    );
+    if (!dutyToastJustFired) {
+      this.emitToast(
+        `⏰ 時間快轉至 ${fmt.fullLabel}（目前實驗室區域在場 ${present} 位成員）`,
+        'info'
+      );
+    }
   }
 
   private emitToast(message: string, tone: 'info' | 'success' | 'warn' | 'danger'): void {
@@ -1452,6 +1695,8 @@ export class LabGameApp {
         🎯 下一關：載入中...
       </div>
 
+      <div class="monday-duty-banner" data-role="monday-duty-banner"></div>
+
       <div class="portal-hint-banner" data-role="portal-hint"></div>
       <button type="button" class="npc-talk-bubble" data-role="interact-btn">
         <span class="bubble-key">E</span>
@@ -1482,6 +1727,7 @@ export class LabGameApp {
     this.sanityValEl = overlay.querySelector('[data-role="sanity-val"]') as HTMLElement;
     this.sanityBarEl = overlay.querySelector('[data-role="sanity-bar"]') as HTMLElement;
     this.topQuestBannerEl = overlay.querySelector('[data-role="top-quest-banner"]') as HTMLElement;
+    this.mondayDutyBannerEl = overlay.querySelector('[data-role="monday-duty-banner"]') as HTMLElement;
     this.compassEl = overlay.querySelector('[data-role="compass"]') as HTMLElement;
     this.metricsEl = overlay.querySelector('[data-role="metrics"]') as HTMLElement;
     this.touchLayerEl = overlay.querySelector('[data-role="touch-layer"]') as HTMLElement;
@@ -1617,6 +1863,39 @@ export class LabGameApp {
           <span class="tq-item">👤 任務：<strong>${p.nextTarget}</strong></span>
         `;
       }
+
+      if (!this.dutyOverdueActive) {
+        this.mondayDutyBannerEl.classList.remove('overdue-alert');
+        this.mondayDutyBannerEl.classList.toggle('visible', p.trashDutyActive);
+        const readyToDumpAll = p.trashCollectedCount >= p.trashTotalCount && p.trashCarryingCount > 0;
+        this.mondayDutyBannerEl.classList.toggle('ready-dump', readyToDumpAll);
+        if (p.trashDutyActive) {
+          if (readyToDumpAll) {
+            this.mondayDutyBannerEl.textContent =
+              '🚨 【今日週一值日生】四桌小垃圾桶已全數收齊！請走到 Bench A 或 Bench D 末端大垃圾桶按 E 倒掉';
+          } else {
+            const carryNote = p.trashCarryingCount > 0 ? ` · 手上拿著 ${p.trashCarryingCount} 袋` : '';
+            this.mondayDutyBannerEl.textContent = `🚨 【今日週一值日生】請收拾四張實驗桌小圓桶垃圾（${p.trashCollectedCount}/${p.trashTotalCount}${carryNote}）➔ 倒進 Bench A／D 末端大垃圾桶`;
+          }
+        }
+      }
+    });
+
+    this.eventBus.on('duty:overdue', ({ message }) => {
+      if (this.dutyOverdueTimerId !== null) {
+        window.clearTimeout(this.dutyOverdueTimerId);
+      }
+      this.dutyOverdueActive = true;
+      this.mondayDutyBannerEl.textContent = message;
+      this.mondayDutyBannerEl.classList.remove('ready-dump');
+      this.mondayDutyBannerEl.classList.add('visible', 'overdue-alert');
+
+      this.dutyOverdueTimerId = window.setTimeout(() => {
+        this.dutyOverdueActive = false;
+        this.dutyOverdueTimerId = null;
+        this.mondayDutyBannerEl.classList.remove('overdue-alert');
+        this.emitGameProgress();
+      }, 6000);
     });
 
     this.eventBus.on('clock:updated', ({ fullLabel }) => {

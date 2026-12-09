@@ -327,6 +327,17 @@ export class StoryModal {
       };
       onBadEnding: () => void;
     };
+    replyChoices?: Array<{
+      label: string;
+      style?: 'polite' | 'cheeky';
+      onChoose: () => {
+        replyLines: string[];
+        penaltyBannerText?: string;
+        sanityPenalty?: number;
+        isBadEnding?: boolean;
+      };
+    }>;
+    onBadEnding?: () => void;
     onClose: () => void;
   }): void {
     let lines = options.lines.length > 0 ? [...options.lines] : ['「嗨！」'];
@@ -337,7 +348,7 @@ export class StoryModal {
     let charIdx = 0;
     let typingTimer: number | null = null;
     let awaitingChoice = false;
-    let cheekyTriggered = false;
+    let choiceResolved = false;
     let pendingBadEnding = false;
     const openedAt = performance.now();
 
@@ -374,7 +385,7 @@ export class StoryModal {
     const chooseCheeky = (): void => {
       if (!options.cheekyChoice || !awaitingChoice) return;
       awaitingChoice = false;
-      cheekyTriggered = true;
+      choiceResolved = true;
       choicesEl.classList.remove('visible');
       choicesEl.innerHTML = '';
       footerEl.style.display = '';
@@ -392,6 +403,33 @@ export class StoryModal {
       startLine(0);
     };
 
+    const chooseReplyOption = (index: number): void => {
+      if (!options.replyChoices || !awaitingChoice) return;
+      const choice = options.replyChoices[index];
+      if (!choice) return;
+
+      awaitingChoice = false;
+      choiceResolved = true;
+      choicesEl.classList.remove('visible');
+      choicesEl.innerHTML = '';
+      footerEl.style.display = '';
+
+      const res = choice.onChoose();
+      pendingBadEnding = Boolean(res.isBadEnding);
+      if (res.sanityPenalty && res.sanityPenalty > 0) {
+        penaltyEl.textContent =
+          res.penaltyBannerText ?? `💥 惹怒對方！肝指數 -${res.sanityPenalty}`;
+        penaltyEl.classList.add('visible');
+
+        boxEl.classList.remove('shake');
+        void boxEl.offsetWidth;
+        boxEl.classList.add('shake');
+      }
+
+      lines = res.replyLines.length > 0 ? res.replyLines : ['「哼！」'];
+      startLine(0);
+    };
+
     const choosePolite = (): void => {
       if (!awaitingChoice) return;
       this.close();
@@ -399,7 +437,35 @@ export class StoryModal {
     };
 
     const showChoiceButtonsIfReady = (): void => {
-      if (!options.cheekyChoice || cheekyTriggered || lineIdx !== lines.length - 1) {
+      if (choiceResolved || lineIdx !== lines.length - 1) {
+        return;
+      }
+
+      if (options.replyChoices && options.replyChoices.length > 0) {
+        awaitingChoice = true;
+        footerEl.style.display = 'none';
+        const keyLabels = ['A', 'B', 'C', 'D'];
+        choicesEl.innerHTML = options.replyChoices
+          .map(
+            (c, i) => `
+              <button type="button" class="ac-choice-btn ${c.style === 'cheeky' ? 'cheeky' : 'polite'}" data-ac-reply-idx="${i}">
+                <kbd class="kbd-tag dark">${keyLabels[i] ?? String(i + 1)}</kbd> ${escapeHtml(c.label)}
+              </button>
+            `
+          )
+          .join('');
+        choicesEl.classList.add('visible');
+        choicesEl.querySelectorAll<HTMLButtonElement>('[data-ac-reply-idx]').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const idx = Number(btn.dataset.acReplyIdx ?? '-1');
+            chooseReplyOption(idx);
+          });
+        });
+        return;
+      }
+
+      if (!options.cheekyChoice) {
         return;
       }
       awaitingChoice = true;
@@ -449,6 +515,8 @@ export class StoryModal {
       this.close();
       if (triggerBad && options.cheekyChoice) {
         options.cheekyChoice.onBadEnding();
+      } else if (triggerBad && options.onBadEnding) {
+        options.onBadEnding();
       } else {
         options.onClose();
       }
@@ -478,6 +546,26 @@ export class StoryModal {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.repeat) return;
       if (awaitingChoice) {
+        if (options.replyChoices && options.replyChoices.length > 0) {
+          const map: Record<string, number> = {
+            KeyA: 0,
+            Digit1: 0,
+            KeyB: 1,
+            Digit2: 1,
+            KeyC: 2,
+            Digit3: 2,
+            KeyD: 3,
+            Digit4: 3,
+          };
+          if (e.code in map && map[e.code] < options.replyChoices.length) {
+            e.preventDefault();
+            chooseReplyOption(map[e.code]);
+          } else if (e.code === 'Escape') {
+            e.preventDefault();
+            choosePolite();
+          }
+          return;
+        }
         if (e.code === 'KeyA' || e.code === 'Digit1' || e.code === 'KeyY') {
           e.preventDefault();
           chooseCheeky();

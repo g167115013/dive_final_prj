@@ -44,6 +44,16 @@ export interface ScoldOutcome {
   isBadEnding: boolean;
 }
 
+export interface TrashDutySyncOutcome {
+  activatedNewDuty: boolean;
+  overduePenaltyTriggered: boolean;
+  message?: string;
+  sanityPenalty?: number;
+  isBadEnding?: boolean;
+}
+
+const TOTAL_BENCH_MINI_BINS = 4;
+
 const SCOLDING_NPC_IDS = new Set([
   'preset_professor',
   'preset_senior',
@@ -87,6 +97,22 @@ export class QuestSystem {
     return QUEST_LEVELS[this.state.step];
   }
 
+  /**
+   * Returns the presetId of the next NPC quest boss that must be guaranteed present
+   * in the lab so the rookie is never blocked from advancing — excluding teachers (金教授 / 王老師).
+   */
+  public getGuaranteedQuestBossPresetId(): string | null {
+    const level = this.getCurrentLevel();
+    if (!level || level.triggerKind !== 'npc') return null;
+    if (
+      level.speakerPresetId === 'preset_professor' ||
+      level.speakerPresetId === 'preset_teacher_wang'
+    ) {
+      return null;
+    }
+    return level.speakerPresetId;
+  }
+
   public getHudSummary(): {
     stepCode: string;
     objective: string;
@@ -99,6 +125,10 @@ export class QuestSystem {
     hasLabCoat: boolean;
     hasGloves: boolean;
     isCompleted: boolean;
+    trashDutyActive: boolean;
+    trashCollectedCount: number;
+    trashTotalCount: number;
+    trashCarryingCount: number;
   } {
     const level = this.getCurrentLevel();
     const isNewlyAccepted = this.state.enrollmentPhase === 'newly_accepted';
@@ -140,6 +170,10 @@ export class QuestSystem {
       hasLabCoat: this.state.hasLabCoat,
       hasGloves: this.state.hasGloves,
       isCompleted: this.state.step === 'completed',
+      trashDutyActive: this.isTrashDutyActive(),
+      trashCollectedCount: this.state.trashCollectedBenches.length,
+      trashTotalCount: TOTAL_BENCH_MINI_BINS,
+      trashCarryingCount: this.state.trashCarryingCount,
     };
   }
 
@@ -378,7 +412,9 @@ export class QuestSystem {
     return false;
   }
 
-  public getStationActionLabel(kind: 'sink' | 'coat_rack' | 'glove_box'): string {
+  public getStationActionLabel(
+    kind: 'sink' | 'coat_rack' | 'glove_box' | 'mini_trash' | 'big_trash'
+  ): string {
     if (kind === 'sink') {
       if (this.state.hasGloves) return '清洗手套／洗手';
       if (!this.state.hasLabCoat && this.state.needsExitWash) return '離開前洗手';
@@ -387,7 +423,162 @@ export class QuestSystem {
     if (kind === 'coat_rack') {
       return this.state.hasLabCoat ? '脫下實驗衣' : '穿上實驗衣';
     }
+    if (kind === 'mini_trash') {
+      return '收拾桌上小垃圾桶';
+    }
+    if (kind === 'big_trash') {
+      return `倒入大垃圾桶（${this.state.trashCarryingCount}袋）`;
+    }
     return this.state.hasGloves ? '脫下手套' : '戴上手套';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Recurring Weekly Monday Duty: Empty All 4 Bench Mini Trash Bins -> Big Bins
+  // ---------------------------------------------------------------------------
+
+  public isTrashDutyActive(): boolean {
+    return (
+      this.state.enrollmentPhase !== 'prospect' &&
+      this.state.trashDutyDay !== null &&
+      this.state.trashCompletedDay !== this.state.trashDutyDay
+    );
+  }
+
+  public canCollectMiniTrash(benchId?: string): boolean {
+    if (!this.isTrashDutyActive() || !benchId) return false;
+    return !this.state.trashCollectedBenches.includes(benchId);
+  }
+
+  public canDumpBigTrash(): boolean {
+    return this.isTrashDutyActive() && this.state.trashCarryingCount > 0;
+  }
+
+  /**
+   * Synchronizes the recurring Monday trash duty with the current in-game calendar day:
+   * - Only runs once Prof. Jin has accepted the rookie (enrollmentPhase !== 'prospect').
+   * - If the player played on a Monday (trashDutyDay was assigned) and the day rolled past
+   *   Monday without finishing, deducts 5 Sanity and dismisses the overdue duty.
+   * - On every Monday (dayCounter % 7 === 1), activates that week's duty until cleared or overdue.
+   */
+  public syncWeeklyTrashDuty(dayCounter: number): TrashDutySyncOutcome {
+    if (this.state.enrollmentPhase === 'prospect') {
+      return { activatedNewDuty: false, overduePenaltyTriggered: false };
+    }
+
+    const currDay = Math.max(0, Math.floor(dayCounter));
+    const isMonday = ((currDay % 7) + 7) % 7 === 1;
+
+    // 1. Check whether an earlier Monday's duty expired uncompleted!
+    if (
+      this.state.trashDutyDay !== null &&
+      this.state.trashDutyDay < currDay &&
+      this.state.trashCompletedDay !== this.state.trashDutyDay &&
+      this.state.trashPenalizedDay !== this.state.trashDutyDay
+    ) {
+      const overdueDay = this.state.trashDutyDay;
+      const { isBadEnding } = this.applySanityPenalty(5);
+      this.state.trashPenalizedDay = overdueDay;
+      this.state.trashDutyDay = null;
+      this.state.trashCollectedBenches = [];
+      this.state.trashCarryingCount = 0;
+
+      let activatedNewDuty = false;
+      if (isMonday && !isBadEnding && this.state.trashCompletedDay !== currDay) {
+        this.state.trashDutyDay = currDay;
+        activatedNewDuty = true;
+      }
+      this.persist();
+      return {
+        activatedNewDuty,
+        overduePenaltyTriggered: true,
+        sanityPenalty: 5,
+        isBadEnding,
+        message: '⚠️ 你是本週值日生，未在週一結束前清理垃圾，扣肝指數 5！',
+      };
+    }
+
+    // 2. Activate fresh Monday duty when entering/playing on a Monday
+    if (
+      isMonday &&
+      this.state.trashDutyDay !== currDay &&
+      this.state.trashCompletedDay !== currDay &&
+      this.state.trashPenalizedDay !== currDay
+    ) {
+      this.state.trashDutyDay = currDay;
+      this.state.trashCollectedBenches = [];
+      this.state.trashCarryingCount = 0;
+      this.persist();
+      return {
+        activatedNewDuty: true,
+        overduePenaltyTriggered: false,
+        message:
+          '🧹 今天是週一！你是今日值日生，請在週一結束前把四張實驗桌上的小垃圾桶倒進 Bench A／D 末端大垃圾桶！',
+      };
+    }
+
+    return { activatedNewDuty: false, overduePenaltyTriggered: false };
+  }
+
+  public performCollectMiniTrash(benchId: string, stationLabel: string): SopActionResult {
+    if (!this.canCollectMiniTrash(benchId)) {
+      return {
+        ok: false,
+        sound: 'locked',
+        message: '這個小垃圾桶已經清乾淨囉！',
+      };
+    }
+
+    this.state.trashCollectedBenches = [...this.state.trashCollectedBenches, benchId];
+    this.state.trashCarryingCount = Math.min(TOTAL_BENCH_MINI_BINS, this.state.trashCarryingCount + 1);
+    this.persist();
+
+    const collected = this.state.trashCollectedBenches.length;
+    if (collected >= TOTAL_BENCH_MINI_BINS) {
+      return {
+        ok: true,
+        sound: 'equip',
+        message: `🗑️ 已收齊四張實驗桌的桌上小垃圾桶（${collected}/${TOTAL_BENCH_MINI_BINS}）！請走到 Bench A 或 Bench D 末端的大垃圾桶按 E 倒掉！`,
+      };
+    }
+    return {
+      ok: true,
+      sound: 'equip',
+      message: `🗑️ 已收拾【${stationLabel}】（進度 ${collected}/${TOTAL_BENCH_MINI_BINS}）！可繼續收其他桌，或先倒進 Bench A／D 末端大垃圾桶。`,
+    };
+  }
+
+  public performDumpBigTrash(stationLabel: string): SopActionResult {
+    if (!this.canDumpBigTrash()) {
+      return {
+        ok: false,
+        sound: 'locked',
+        message: '手上目前沒有待倒的桌上垃圾喔！請先去收集實驗桌上的小圓桶垃圾。',
+      };
+    }
+
+    const dumped = this.state.trashCarryingCount;
+    this.state.trashCarryingCount = 0;
+    const collected = this.state.trashCollectedBenches.length;
+
+    if (collected >= TOTAL_BENCH_MINI_BINS) {
+      this.state.trashCompletedDay = this.state.trashDutyDay;
+      this.state.trashDutyDay = null;
+      this.state.trashCollectedBenches = [];
+      this.persist();
+      return {
+        ok: true,
+        sound: 'equip',
+        message: `🎉 已將垃圾倒入【${stationLabel}】！本週一值日生倒垃圾任務全數完成，辛苦你了！`,
+      };
+    }
+
+    this.persist();
+    const remain = TOTAL_BENCH_MINI_BINS - collected;
+    return {
+      ok: true,
+      sound: 'equip',
+      message: `♻️ 已將 ${dumped} 袋垃圾倒入【${stationLabel}】！還剩 ${remain} 張實驗桌的小垃圾桶未清（進度 ${collected}/${TOTAL_BENCH_MINI_BINS}）。`,
+    };
   }
 
   /** Entry step 1 / Mid-experiment gloved wash / Exit step 3: Wash hands at sink */

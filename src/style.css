@@ -1940,6 +1940,61 @@ body {
   top: 156px;
 }
 
+@keyframes dutyAlertBlink {
+  0%,
+  100% {
+    background: rgba(153, 27, 27, 0.94);
+    border-color: #ef4444;
+    box-shadow: 0 0 18px rgba(239, 68, 68, 0.72), 0 8px 22px rgba(15, 23, 42, 0.45);
+    opacity: 1;
+  }
+  50% {
+    background: rgba(220, 38, 38, 0.98);
+    border-color: #fecaca;
+    box-shadow: 0 0 28px rgba(248, 113, 113, 0.95), 0 8px 22px rgba(15, 23, 42, 0.45);
+    opacity: 0.78;
+  }
+}
+
+/* Persistent Weekly Monday Duty Warning Badge (Bottom-Right, Red Flashing Alert) */
+.monday-duty-banner {
+  position: absolute;
+  bottom: 58px;
+  right: 16px;
+  z-index: 16;
+  pointer-events: none;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgba(153, 27, 27, 0.94);
+  border: 2px solid #ef4444;
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.72), 0 8px 22px rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(8px);
+  color: #fef2f2;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  animation: dutyAlertBlink 1.15s ease-in-out infinite;
+}
+
+.monday-duty-banner.visible {
+  display: inline-flex;
+}
+
+.monday-duty-banner.ready-dump {
+  border-color: #fca5a5;
+}
+
+.monday-duty-banner.overdue-alert {
+  animation: dutyAlertBlink 0.72s ease-in-out infinite;
+  border-color: #fecaca;
+}
+
 .clock-pill {
   font-size: 11px;
   font-weight: 800;
